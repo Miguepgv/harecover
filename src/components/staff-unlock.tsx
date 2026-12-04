@@ -43,7 +43,7 @@ export function StaffUnlock({ onUnlocked }: { onUnlocked: () => void }) {
           <LockKeyhole className="size-6" />
         </div>
         <h1 className="font-[family-name:var(--font-display)] text-2xl text-[var(--brand)]">
-          MesaLista
+          Harecover
         </h1>
         <p className="mt-1 text-sm text-muted-foreground">
           Introduce el código del personal para gestionar reservas.

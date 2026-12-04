@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { requireIdentity } from "../../cursor/identity";
 
-const COOKIE_NAME = "mesalista_staff";
+const COOKIE_NAME = "harecover_staff";
 const COOKIE_MAX_AGE = 60 * 60 * 24 * 30; // 30 days
 
 export type AuthOk = { ok: true; mode: "cursor" | "staff" | "dev" };
@@ -14,7 +14,7 @@ function cookieSecret(): string {
   return (
     process.env.AUTH_COOKIE_SECRET?.trim() ||
     staffCode() ||
-    "mesalista-dev-secret"
+    "harecover-dev-secret"
   );
 }
 

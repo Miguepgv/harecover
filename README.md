@@ -1,4 +1,4 @@
-# MesaLista
+# Harecover
 
 Gestión de reservas de restaurante: plano editable, combinaciones de mesas por comensales y listado del día.
 
@@ -15,7 +15,7 @@ En local, sin `DATABASE_URL`, usa una base en memoria (PGlite) con datos de ejem
 ## 1. Supabase
 
 1. Crea un proyecto en [supabase.com](https://supabase.com).
-2. Ve a **Project Settings → Database**.
+2. Pulsa el botón **Connect** (arriba en el dashboard) o ve a **Project Settings → Database**.
 3. Copia la URI del **Connection pooling** (modo *Transaction*, puerto `6543`).
 4. Añade `?pgbouncer=true` al final si no viene.
 
@@ -27,30 +27,29 @@ npm run migrate
 npm run seed   # opcional: salón de ejemplo
 ```
 
+También puedes pegar `migrations/001_init.sql` en el **SQL Editor** de Supabase.
+
 ## 2. GitHub + Vercel
 
-1. Sube este repo a GitHub (o conecta el remoto que ya tengas).
+1. Sube este repo a GitHub.
 2. En [vercel.com](https://vercel.com) → **Add New Project** → importa el repo.
-3. Framework: **Next.js** (autodetectado).
+3. Framework: **Next.js**.
 4. En **Environment Variables** añade:
 
 | Variable | Valor |
 | --- | --- |
 | `DATABASE_URL` | URI de Supabase (pooler) |
-| `STAFF_ACCESS_CODE` | Código/PIN del personal (ej. el del salón) |
+| `STAFF_ACCESS_CODE` | Código/PIN del personal |
 | `AUTH_COOKIE_SECRET` | (opcional) cadena larga aleatoria |
 
-5. Deploy. Abre la URL de Vercel, introduce el código de acceso y listo.
-
-Las migraciones se ejecutan en el `build` (`npm run build` → `node scripts/migrate.mjs`).
+5. Deploy. Abre la URL de Vercel e introduce el código de acceso.
 
 ## 3. Desarrollo local
 
 ```bash
 npm install
 cp .env.example .env.local
-# Rellena DATABASE_URL y STAFF_ACCESS_CODE si quieres probar contra Supabase.
-# Si dejas DATABASE_URL vacío, arranca con datos de ejemplo en memoria.
+# Rellena DATABASE_URL y STAFF_ACCESS_CODE para probar contra Supabase.
 npm run dev
 ```
 

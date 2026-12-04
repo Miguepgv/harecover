@@ -15,9 +15,9 @@ const sans = Source_Sans_3({
 });
 
 export const metadata: Metadata = {
-  title: "MesaLista — Gestión de reservas",
+  title: "Harecover — Gestión de reservas",
   description:
-    "Gestiona reservas, plano del salón, combinaciones de mesas y llegada de clientes.",
+    "Harecover: gestiona reservas, plano del salón, combinaciones de mesas y llegada de clientes.",
 };
 
 export const viewport: Viewport = {

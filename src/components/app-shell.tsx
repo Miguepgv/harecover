@@ -78,7 +78,7 @@ export function AppShell() {
         <div className="mx-auto flex max-w-7xl flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-6">
           <div>
             <p className="font-[family-name:var(--font-display)] text-2xl tracking-tight text-[var(--brand)] sm:text-3xl">
-              MesaLista
+              Harecover
             </p>
             <p className="text-sm text-muted-foreground">
               Reservas, plano del salón y asignación por comensales
