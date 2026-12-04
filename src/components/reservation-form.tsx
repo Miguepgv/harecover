@@ -61,12 +61,20 @@ export function ReservationForm({
         time,
         preferredTableId || null,
       );
-      if (!cancelled) {
-        setSuggestions(result);
-        if (!initial && tableIds.length === 0) {
-          const best = result.find((s) => s.available);
-          if (best) setTableIds(best.combination.table_ids);
-        }
+      if (cancelled) return;
+      setSuggestions(result);
+
+      if (initial) return;
+
+      const stillValid = result.some(
+        (s) =>
+          s.available &&
+          s.combination.table_ids.length === tableIds.length &&
+          s.combination.table_ids.every((id) => tableIds.includes(id)),
+      );
+      if (!stillValid) {
+        const best = result.find((s) => s.available);
+        setTableIds(best ? best.combination.table_ids : []);
       }
     }
     void load();

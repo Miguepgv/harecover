@@ -173,17 +173,25 @@ export async function createReservation(
   const existing = await getReservationsForDate(input.reservation_date);
   let tableIds = input.table_ids ?? [];
 
-  if ((input.auto_assign || tableIds.length === 0) && tableIds.length === 0) {
-    const suggestions = suggestCombinations({
-      pax: input.pax,
-      combinations: floor.combinations,
-      reservations: existing,
-      date: input.reservation_date,
-      time: normalizeTime(input.reservation_time),
-      preferredTableId: input.preferred_table_id,
-    });
+  const suggestions = suggestCombinations({
+    pax: input.pax,
+    combinations: floor.combinations,
+    reservations: existing,
+    date: input.reservation_date,
+    time: normalizeTime(input.reservation_time),
+    preferredTableId: input.preferred_table_id,
+  });
+
+  const selectedFits = suggestions.some(
+    (s) =>
+      s.available &&
+      s.combination.table_ids.length === tableIds.length &&
+      s.combination.table_ids.every((id) => tableIds.includes(id)),
+  );
+
+  if (!selectedFits && (input.auto_assign !== false || tableIds.length === 0)) {
     const best = pickBestCombination(suggestions);
-    if (best) tableIds = best.table_ids;
+    tableIds = best ? best.table_ids : [];
   }
 
   const rows = await sql<{ id: string }>(
