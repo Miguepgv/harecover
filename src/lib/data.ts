@@ -578,6 +578,7 @@ export async function deleteCombination(id: string): Promise<boolean> {
 
 export async function joinTablesAsCombination(
   tableIds: string[],
+  venueId?: string | null,
 ): Promise<TableCombination | null> {
   if (tableIds.length < 2) return null;
   const placeholders = tableIds.map((_, i) => `$${i + 1}`).join(", ");
@@ -595,10 +596,14 @@ export async function joinTablesAsCombination(
   const minPax = Math.max(minSingle + 1, Math.ceil(totalSeats * 0.6));
   const maxPax = totalSeats;
 
-  const room = await sql<{ venue_id: string }>(
-    "select venue_id from rooms where id = $1",
-    [tables[0].room_id],
-  );
+  let resolvedVenueId = venueId ?? null;
+  if (!resolvedVenueId) {
+    const room = await sql<{ venue_id: string }>(
+      "select venue_id from rooms where id = $1",
+      [tables[0].room_id],
+    );
+    resolvedVenueId = room[0]?.venue_id ?? null;
+  }
 
   return createCombination({
     name: labels.join("+"),
@@ -606,6 +611,6 @@ export async function joinTablesAsCombination(
     max_pax: maxPax,
     table_ids: tables.map((t) => t.id),
     priority: 20,
-    venue_id: room[0]?.venue_id,
+    venue_id: resolvedVenueId,
   });
 }

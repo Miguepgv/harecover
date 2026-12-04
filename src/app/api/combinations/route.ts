@@ -11,7 +11,10 @@ export async function POST(request: Request) {
     const body = await request.json();
 
     if (body.action === "join" && Array.isArray(body.table_ids)) {
-      const combo = await joinTablesAsCombination(body.table_ids);
+      const combo = await joinTablesAsCombination(
+        body.table_ids,
+        body.venue_id,
+      );
       if (!combo) {
         return privateJson(
           { error: "Selecciona al menos dos mesas" },

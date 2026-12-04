@@ -227,7 +227,11 @@ export function FloorPlan({
       await fetch("/api/combinations", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "join", table_ids: selectedIds }),
+        body: JSON.stringify({
+          action: "join",
+          table_ids: selectedIds,
+          venue_id: venueId,
+        }),
       });
       await onRefresh();
     } finally {
@@ -391,8 +395,20 @@ export function FloorPlan({
       )}
 
       {!room ? (
-        <div className="flex flex-1 items-center justify-center rounded-2xl border border-dashed border-[var(--line)] bg-white/50 p-8 text-sm text-muted-foreground">
-          Crea un salón para empezar a dibujar el plano.
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-[var(--line)] bg-white/50 p-8 text-center">
+          <p className="text-sm font-medium text-[var(--ink)]">
+            Plano en blanco
+          </p>
+          <p className="max-w-sm text-sm text-muted-foreground">
+            Pulsa <strong>Editar plano</strong>, escribe el nombre del salón y
+            <strong> Crear salón</strong>. Luego añade mesas y arrástralas.
+          </p>
+          {!editMode && (
+            <Button type="button" size="sm" onClick={onToggleEdit} className="gap-1.5">
+              <Pencil className="size-4" />
+              Editar plano
+            </Button>
+          )}
         </div>
       ) : (
         <div className="min-h-0 flex-1 overflow-auto rounded-2xl border border-[var(--line)] bg-[var(--floor)] p-2 shadow-inner sm:p-3">
