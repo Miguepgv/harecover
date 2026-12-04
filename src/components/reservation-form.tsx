@@ -11,12 +11,14 @@ import { cn } from "@/lib/utils";
 export function ReservationForm({
   date,
   tables,
+  venueId,
   onCreated,
   initial,
   onClose,
 }: {
   date: string;
   tables: DiningTable[];
+  venueId?: string;
   onCreated: () => Promise<void>;
   initial?: Reservation | null;
   onClose?: () => void;
@@ -54,6 +56,7 @@ export function ReservationForm({
         preferred_table_id: preferredTableId || tableIds[0] || null,
         table_ids: tableIds,
         auto_assign: false,
+        venue_id: venueId,
       };
 
       const res = await fetch(

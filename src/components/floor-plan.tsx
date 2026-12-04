@@ -45,6 +45,7 @@ export function FloorPlan({
   editMode,
   onToggleEdit,
   onRefresh,
+  venueId,
 }: {
   rooms: Room[];
   tables: DiningTable[];
@@ -53,6 +54,7 @@ export function FloorPlan({
   editMode: boolean;
   onToggleEdit: () => void;
   onRefresh: () => Promise<void>;
+  venueId?: string;
 }) {
   const [activeRoomId, setActiveRoomId] = useState(rooms[0]?.id ?? "");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -204,7 +206,10 @@ export function FloorPlan({
       const res = await fetch("/api/rooms", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: newRoomName || "Nuevo salón" }),
+        body: JSON.stringify({
+          name: newRoomName || "Nuevo salón",
+          venue_id: venueId,
+        }),
       });
       const roomCreated = (await res.json()) as Room;
       setNewRoomName("");

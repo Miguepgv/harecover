@@ -12,11 +12,13 @@ export function CombinationsPanel({
   combinations,
   tables,
   rooms,
+  venueId,
   onRefresh,
 }: {
   combinations: TableCombination[];
   tables: DiningTable[];
   rooms: Room[];
+  venueId?: string;
   onRefresh: () => Promise<void>;
 }) {
   const [name, setName] = useState("");
@@ -93,6 +95,7 @@ export function CombinationsPanel({
           min_pax: minPax,
           max_pax: maxPax,
           table_ids: selected,
+          venue_id: venueId,
         }),
       });
       if (!res.ok) {

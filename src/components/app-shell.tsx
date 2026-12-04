@@ -28,6 +28,9 @@ export function AppShell() {
   const {
     date,
     setDate,
+    venueId,
+    setVenueId,
+    venues,
     floor,
     reservations,
     loading,
@@ -73,6 +76,20 @@ export function AppShell() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {venues.length > 0 && (
+              <select
+                value={venueId ?? floor?.venue.id ?? ""}
+                onChange={(e) => setVenueId(e.target.value)}
+                className="h-9 rounded-full border border-[var(--line)] bg-white px-3 text-sm"
+                aria-label="Bar"
+              >
+                {venues.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.name}
+                  </option>
+                ))}
+              </select>
+            )}
             <div className="flex items-center gap-2 rounded-full border border-[var(--line)] bg-white px-3 py-1.5">
               <CalendarDays className="size-4 text-[var(--brand)]" />
               <Input
@@ -133,6 +150,7 @@ export function AppShell() {
                   editMode={editMode}
                   onToggleEdit={() => setEditMode((v) => !v)}
                   onRefresh={refresh}
+                  venueId={venueId ?? floor.venue.id}
                 />
               </TabsContent>
               <TabsContent value="listado" className="mt-0 min-h-0 flex-1 data-[state=inactive]:hidden">
@@ -183,6 +201,7 @@ export function AppShell() {
               <ReservationForm
                 date={date}
                 tables={floor.tables}
+                venueId={venueId ?? floor.venue.id}
                 onCreated={refresh}
               />
             )}
@@ -199,6 +218,7 @@ export function AppShell() {
             <ReservationForm
               date={date}
               tables={floor.tables}
+              venueId={venueId ?? floor.venue.id}
               onCreated={refresh}
               onClose={() => setNewOpen(false)}
             />
@@ -215,6 +235,7 @@ export function AppShell() {
             <ReservationForm
               date={date}
               tables={floor.tables}
+              venueId={venueId ?? floor.venue.id}
               onCreated={refresh}
               initial={editing}
               onClose={() => setEditing(null)}
@@ -234,6 +255,7 @@ export function AppShell() {
                 combinations={floor.combinations}
                 tables={floor.tables}
                 rooms={floor.rooms}
+                venueId={venueId ?? floor.venue.id}
                 onRefresh={refresh}
               />
             )}

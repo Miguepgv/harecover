@@ -71,9 +71,9 @@ async function seedIfEmpty(db: PGlite) {
   if ((rooms.rows[0]?.count ?? 0) > 0) return;
 
   await db.exec(`
-    insert into rooms (id, name, width, height, sort_order) values
-      ('11111111-1111-1111-1111-111111111101', 'Salón principal', 960, 680, 0),
-      ('11111111-1111-1111-1111-111111111102', 'Terraza', 820, 560, 1);
+    insert into rooms (id, name, width, height, sort_order, venue_id) values
+      ('11111111-1111-1111-1111-111111111101', 'Salón principal', 960, 680, 0, 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1'),
+      ('11111111-1111-1111-1111-111111111102', 'Terraza', 820, 560, 1, 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1');
 
     insert into dining_tables (id, room_id, label, x, y, width, height, seats, shape) values
       ('22222222-2222-2222-2222-222222222201', '11111111-1111-1111-1111-111111111101', '1', 60, 80, 96, 96, 4, 'round'),
@@ -87,19 +87,19 @@ async function seedIfEmpty(db: PGlite) {
       ('22222222-2222-2222-2222-222222222209', '11111111-1111-1111-1111-111111111102', 'T2', 240, 100, 100, 100, 4, 'round'),
       ('22222222-2222-2222-2222-222222222210', '11111111-1111-1111-1111-111111111102', 'T3', 400, 100, 140, 90, 6, 'rect');
 
-    insert into table_combinations (id, name, min_pax, max_pax, priority) values
-      ('33333333-3333-3333-3333-333333333301', 'Mesa 1', 1, 4, 10),
-      ('33333333-3333-3333-3333-333333333302', 'Mesa 2', 1, 4, 20),
-      ('33333333-3333-3333-3333-333333333303', 'Mesa 3', 4, 6, 30),
-      ('33333333-3333-3333-3333-333333333304', 'Mesa 4', 4, 6, 40),
-      ('33333333-3333-3333-3333-333333333305', 'Mesa 5', 6, 8, 50),
-      ('33333333-3333-3333-3333-333333333306', '1+2', 5, 8, 15),
-      ('33333333-3333-3333-3333-333333333307', '3+4', 8, 12, 25),
-      ('33333333-3333-3333-3333-333333333308', '1+2+3', 9, 14, 5),
-      ('33333333-3333-3333-3333-333333333309', 'Terraza T1', 1, 4, 60),
-      ('33333333-3333-3333-3333-333333333310', 'Terraza T2', 1, 4, 70),
-      ('33333333-3333-3333-3333-333333333311', 'Terraza T3', 4, 6, 80),
-      ('33333333-3333-3333-3333-333333333312', 'Terraza T1+T2', 5, 8, 65);
+    insert into table_combinations (id, name, min_pax, max_pax, priority, venue_id) values
+      ('33333333-3333-3333-3333-333333333301', 'Mesa 1', 1, 4, 10, 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1'),
+      ('33333333-3333-3333-3333-333333333302', 'Mesa 2', 1, 4, 20, 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1'),
+      ('33333333-3333-3333-3333-333333333303', 'Mesa 3', 4, 6, 30, 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1'),
+      ('33333333-3333-3333-3333-333333333304', 'Mesa 4', 4, 6, 40, 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1'),
+      ('33333333-3333-3333-3333-333333333305', 'Mesa 5', 6, 8, 50, 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1'),
+      ('33333333-3333-3333-3333-333333333306', '1+2', 5, 8, 15, 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1'),
+      ('33333333-3333-3333-3333-333333333307', '3+4', 8, 12, 25, 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1'),
+      ('33333333-3333-3333-3333-333333333308', '1+2+3', 9, 14, 5, 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1'),
+      ('33333333-3333-3333-3333-333333333309', 'Terraza T1', 1, 4, 60, 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1'),
+      ('33333333-3333-3333-3333-333333333310', 'Terraza T2', 1, 4, 70, 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1'),
+      ('33333333-3333-3333-3333-333333333311', 'Terraza T3', 4, 6, 80, 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1'),
+      ('33333333-3333-3333-3333-333333333312', 'Terraza T1+T2', 5, 8, 65, 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1');
 
     insert into table_combination_members (combination_id, table_id) values
       ('33333333-3333-3333-3333-333333333301', '22222222-2222-2222-2222-222222222201'),
@@ -129,12 +129,12 @@ async function seedIfEmpty(db: PGlite) {
 
   await db.query(
     `insert into reservations
-      (id, reservation_date, reservation_time, guest_name, phone, pax, notes, status)
+      (id, reservation_date, reservation_time, guest_name, phone, pax, notes, status, venue_id)
      values
-      ('44444444-4444-4444-4444-444444444401', $1, '13:30', 'María López', '612345678', 4, 'Cumpleaños, cerca de ventana si se puede', 'confirmed'),
-      ('44444444-4444-4444-4444-444444444402', $1, '14:00', 'Carlos Ruiz', '698765432', 2, null, 'confirmed'),
-      ('44444444-4444-4444-4444-444444444403', $1, '21:00', 'Ana Torres', '600112233', 8, 'Grupo oficina', 'confirmed'),
-      ('44444444-4444-4444-4444-444444444404', $1, '21:30', 'Pedro Gil', null, 6, 'Alergia frutos secos', 'arrived')`,
+      ('44444444-4444-4444-4444-444444444401', $1, '13:30', 'María López', '612345678', 4, 'Cumpleaños, cerca de ventana si se puede', 'confirmed', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1'),
+      ('44444444-4444-4444-4444-444444444402', $1, '14:00', 'Carlos Ruiz', '698765432', 2, null, 'confirmed', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1'),
+      ('44444444-4444-4444-4444-444444444403', $1, '21:00', 'Ana Torres', '600112233', 8, 'Grupo oficina', 'confirmed', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1'),
+      ('44444444-4444-4444-4444-444444444404', $1, '21:30', 'Pedro Gil', null, 6, 'Alergia frutos secos', 'arrived', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1')`,
     [date],
   );
 

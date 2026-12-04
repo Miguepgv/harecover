@@ -6,12 +6,19 @@ export type ReservationStatus =
 
 export type TableShape = "rect" | "round";
 
+export interface Venue {
+  id: string;
+  name: string;
+  slug: string;
+}
+
 export interface Room {
   id: string;
   name: string;
   width: number;
   height: number;
   sort_order: number;
+  venue_id?: string;
 }
 
 export interface DiningTable {
@@ -33,6 +40,7 @@ export interface TableCombination {
   max_pax: number;
   priority: number;
   table_ids: string[];
+  venue_id?: string;
 }
 
 export interface Reservation {
@@ -47,6 +55,7 @@ export interface Reservation {
   status: ReservationStatus;
   table_ids: string[];
   table_labels: string[];
+  venue_id?: string;
   created_at?: string;
 }
 
@@ -57,6 +66,8 @@ export interface CombinationSuggestion {
 }
 
 export interface FloorState {
+  venue: Venue;
+  venues: Venue[];
   rooms: Room[];
   tables: DiningTable[];
   combinations: TableCombination[];
@@ -72,4 +83,8 @@ export interface CreateReservationInput {
   preferred_table_id?: string | null;
   table_ids?: string[];
   auto_assign?: boolean;
+  venue_id?: string;
 }
+
+/** Default bar id used in migrations/seed */
+export const DEFAULT_VENUE_ID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1";
