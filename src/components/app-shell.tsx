@@ -123,8 +123,8 @@ export function AppShell() {
               Cargando salón y reservas...
             </div>
           ) : error ? (
-            <div className="flex h-64 flex-col items-center justify-center gap-3 text-sm">
-              <p className="text-destructive">{error}</p>
+            <div className="flex h-64 flex-col items-center justify-center gap-3 px-4 text-center text-sm">
+              <p className="max-w-lg text-destructive">{error}</p>
               <Button type="button" onClick={() => void refresh()}>
                 Reintentar
               </Button>

@@ -67,13 +67,27 @@ export function useRestaurantData() {
         if (!floorRes.ok || !reservationRes.ok) {
           let detail = "";
           try {
-            const errBody = (await floorRes.json()) as { message?: string };
-            detail = errBody.message ? `: ${errBody.message}` : "";
+            const body = !floorRes.ok
+              ? ((await floorRes.json()) as { message?: string })
+              : ((await reservationRes.json()) as { message?: string });
+            detail = body.message?.trim() || "";
           } catch {
             detail = "";
           }
+          if (/relation ["']?venues["']? does not exist/i.test(detail)) {
+            throw new Error(
+              "Falta la tabla venues en Supabase. Pega migrations/002_venues.sql en el SQL Editor y pulsa Run.",
+            );
+          }
+          if (/column .*venue_id.* does not exist/i.test(detail)) {
+            throw new Error(
+              "Falta la columna venue_id. Pega migrations/002_venues.sql en el SQL Editor y pulsa Run.",
+            );
+          }
           throw new Error(
-            `No se pudieron cargar los datos (${floorRes.status}/${reservationRes.status})${detail}`,
+            detail
+              ? `No se pudieron cargar los datos: ${detail}`
+              : `No se pudieron cargar los datos (${floorRes.status}/${reservationRes.status})`,
           );
         }
 
