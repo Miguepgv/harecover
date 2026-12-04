@@ -10,7 +10,7 @@ Gestión de reservas de restaurante: plano editable, combinaciones de mesas por 
 | **GitHub** | Código fuente |
 | **Vercel** | Hosting de la app Next.js |
 
-En local, sin `DATABASE_URL`, usa una base en memoria (PGlite) con datos de ejemplo.
+En local, sin `DATABASE_URL`, usa una base en memoria (PGlite) con plano en blanco (creas salones y mesas tú).
 
 ## 1. Supabase
 
@@ -27,7 +27,12 @@ npm run migrate
 npm run seed   # opcional: salón de ejemplo
 ```
 
-También puedes pegar `migrations/001_init.sql` en el **SQL Editor** de Supabase.
+En producción, la app también aplica migraciones pendientes al arrancar (si `DATABASE_URL` está en Vercel).
+
+Si el plano no carga o falta multi-bar, pega en el **SQL Editor** de Supabase (en orden) y pulsa **Run**:
+
+1. `migrations/001_init.sql`
+2. `migrations/002_venues.sql`
 
 ## 2. GitHub + Vercel
 

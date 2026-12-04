@@ -95,6 +95,27 @@ async function ensureRemoteSchema(): Promise<void> {
       values ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1', 'Harecover', 'harecover')
       on conflict (slug) do nothing
     `);
+
+    // Backfill venue_id if columns exist but rows were left null
+    await client.query(`
+      do $$
+      begin
+        if exists (
+          select 1 from information_schema.columns
+          where table_name = 'rooms' and column_name = 'venue_id'
+        ) then
+          update rooms
+          set venue_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1'
+          where venue_id is null;
+          update table_combinations
+          set venue_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1'
+          where venue_id is null;
+          update reservations
+          set venue_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1'
+          where venue_id is null;
+        end if;
+      end $$;
+    `);
   } finally {
     client.release();
   }
