@@ -1,0 +1,565 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  Link2,
+  Move,
+  Plus,
+  Trash2,
+  Unlink,
+  Pencil,
+  Check,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import type {
+  DiningTable,
+  Reservation,
+  Room,
+  TableCombination,
+} from "@/lib/types";
+import { statusTone } from "@/lib/status";
+import { cn } from "@/lib/utils";
+
+type DragState = {
+  tableId: string;
+  startX: number;
+  startY: number;
+  originX: number;
+  originY: number;
+};
+
+export function FloorPlan({
+  rooms,
+  tables,
+  combinations,
+  reservations,
+  editMode,
+  onToggleEdit,
+  onRefresh,
+}: {
+  rooms: Room[];
+  tables: DiningTable[];
+  combinations: TableCombination[];
+  reservations: Reservation[];
+  editMode: boolean;
+  onToggleEdit: () => void;
+  onRefresh: () => Promise<void>;
+}) {
+  const [activeRoomId, setActiveRoomId] = useState(rooms[0]?.id ?? "");
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [drag, setDrag] = useState<DragState | null>(null);
+  const [localTables, setLocalTables] = useState(tables);
+  const [busy, setBusy] = useState(false);
+  const [newRoomName, setNewRoomName] = useState("");
+  const [editingTableId, setEditingTableId] = useState<string | null>(null);
+  const canvasRef = useRef<HTMLDivElement>(null);
+
+  const roomId = rooms.some((r) => r.id === activeRoomId)
+    ? activeRoomId
+    : rooms[0]?.id;
+
+  const room = rooms.find((r) => r.id === roomId);
+  const roomTables = useMemo(
+    () => localTables.filter((t) => t.room_id === roomId),
+    [localTables, roomId],
+  );
+
+  useEffect(() => {
+    if (!drag) setLocalTables(tables);
+  }, [tables, drag]);
+
+  const tableStatus = useMemo(() => {
+    const map = new Map<string, Reservation>();
+    for (const reservation of reservations) {
+      if (
+        reservation.status === "cancelled" ||
+        reservation.status === "completed"
+      ) {
+        continue;
+      }
+      for (const tableId of reservation.table_ids) {
+        const current = map.get(tableId);
+        if (!current || reservation.status === "arrived") {
+          map.set(tableId, reservation);
+        }
+      }
+    }
+    return map;
+  }, [reservations]);
+
+  const selectedCombinations = useMemo(() => {
+    if (selectedIds.length === 0) return [];
+    return combinations.filter((c) =>
+      selectedIds.every((id) => c.table_ids.includes(id)) &&
+      c.table_ids.length === selectedIds.length,
+    );
+  }, [combinations, selectedIds]);
+
+  async function persistPosition(tableId: string, x: number, y: number) {
+    await fetch(`/api/tables/${tableId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ x, y }),
+    });
+  }
+
+  function onPointerDown(
+    event: React.PointerEvent,
+    table: DiningTable,
+  ) {
+    if (!editMode) {
+      setSelectedIds((prev) =>
+        event.shiftKey || event.metaKey || event.ctrlKey
+          ? prev.includes(table.id)
+            ? prev.filter((id) => id !== table.id)
+            : [...prev, table.id]
+          : [table.id],
+      );
+      return;
+    }
+
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setSelectedIds((prev) =>
+      prev.includes(table.id) ? prev : [table.id],
+    );
+    setDrag({
+      tableId: table.id,
+      startX: event.clientX,
+      startY: event.clientY,
+      originX: table.x,
+      originY: table.y,
+    });
+  }
+
+  function onPointerMove(event: React.PointerEvent) {
+    if (!drag || !room) return;
+    const dx = event.clientX - drag.startX;
+    const dy = event.clientY - drag.startY;
+    const scale =
+      (canvasRef.current?.clientWidth ?? room.width) / room.width;
+    const nextX = Math.max(
+      0,
+      Math.min(
+        room.width - 40,
+        drag.originX + dx / scale,
+      ),
+    );
+    const nextY = Math.max(
+      0,
+      Math.min(
+        room.height - 40,
+        drag.originY + dy / scale,
+      ),
+    );
+    setLocalTables((prev) =>
+      prev.map((t) =>
+        t.id === drag.tableId ? { ...t, x: nextX, y: nextY } : t,
+      ),
+    );
+  }
+
+  async function onPointerUp() {
+    if (!drag) return;
+    const table = localTables.find((t) => t.id === drag.tableId);
+    setDrag(null);
+    if (table) {
+      await persistPosition(table.id, table.x, table.y);
+    }
+  }
+
+  async function addTable() {
+    if (!roomId) return;
+    setBusy(true);
+    try {
+      await fetch("/api/tables", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          room_id: roomId,
+          x: 40 + roomTables.length * 24,
+          y: 40 + roomTables.length * 16,
+          seats: 4,
+          shape: "rect",
+        }),
+      });
+      await onRefresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function addRoom() {
+    setBusy(true);
+    try {
+      const res = await fetch("/api/rooms", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: newRoomName || "Nuevo salón" }),
+      });
+      const roomCreated = (await res.json()) as Room;
+      setNewRoomName("");
+      await onRefresh();
+      setActiveRoomId(roomCreated.id);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function joinSelected() {
+    if (selectedIds.length < 2) return;
+    setBusy(true);
+    try {
+      await fetch("/api/combinations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "join", table_ids: selectedIds }),
+      });
+      await onRefresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function splitSelectedCombination() {
+    if (selectedCombinations.length === 0) return;
+    setBusy(true);
+    try {
+      for (const combo of selectedCombinations) {
+        if (combo.table_ids.length < 2) continue;
+        await fetch(`/api/combinations/${combo.id}`, { method: "DELETE" });
+      }
+      await onRefresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteSelectedTables() {
+    if (selectedIds.length === 0) return;
+    setBusy(true);
+    try {
+      for (const id of selectedIds) {
+        await fetch(`/api/tables/${id}`, { method: "DELETE" });
+      }
+      setSelectedIds([]);
+      await onRefresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveTableEdits(table: DiningTable) {
+    setBusy(true);
+    try {
+      await fetch(`/api/tables/${table.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          label: table.label,
+          seats: table.seats,
+          shape: table.shape,
+          width: table.width,
+          height: table.height,
+        }),
+      });
+      setEditingTableId(null);
+      await onRefresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const selectedTable = roomTables.find((t) => t.id === editingTableId);
+
+  return (
+    <div className="flex h-full min-h-0 flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap gap-1.5">
+          {rooms.map((r) => (
+            <button
+              key={r.id}
+              type="button"
+              onClick={() => {
+                setActiveRoomId(r.id);
+                setSelectedIds([]);
+              }}
+              className={cn(
+                "rounded-full px-3 py-1.5 text-sm font-medium transition",
+                r.id === roomId
+                  ? "bg-[var(--brand)] text-white"
+                  : "bg-white/70 text-[var(--ink)] hover:bg-white",
+              )}
+            >
+              {r.name}
+            </button>
+          ))}
+        </div>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant={editMode ? "default" : "outline"}
+            size="sm"
+            onClick={onToggleEdit}
+            className="gap-1.5"
+          >
+            {editMode ? <Check className="size-4" /> : <Pencil className="size-4" />}
+            {editMode ? "Listo" : "Editar plano"}
+          </Button>
+        </div>
+      </div>
+
+      {editMode && (
+        <div className="flex flex-wrap items-end gap-2 rounded-xl border border-[var(--line)] bg-white/80 p-3">
+          <Button type="button" size="sm" onClick={addTable} disabled={busy || !roomId}>
+            <Plus className="size-4" />
+            Nueva mesa
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={joinSelected}
+            disabled={busy || selectedIds.length < 2}
+          >
+            <Link2 className="size-4" />
+            Juntar mesas
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={splitSelectedCombination}
+            disabled={busy || selectedCombinations.length === 0}
+          >
+            <Unlink className="size-4" />
+            Separar combinación
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="destructive"
+            onClick={deleteSelectedTables}
+            disabled={busy || selectedIds.length === 0}
+          >
+            <Trash2 className="size-4" />
+            Borrar mesa
+          </Button>
+          <div className="flex items-end gap-2">
+            <div className="grid gap-1">
+              <Label htmlFor="new-room" className="text-xs">
+                Nuevo salón
+              </Label>
+              <Input
+                id="new-room"
+                value={newRoomName}
+                onChange={(e) => setNewRoomName(e.target.value)}
+                placeholder="Nombre del salón"
+                className="h-8 w-40"
+              />
+            </div>
+            <Button type="button" size="sm" variant="secondary" onClick={addRoom} disabled={busy}>
+              <Plus className="size-4" />
+              Crear salón
+            </Button>
+          </div>
+          <p className="w-full text-xs text-muted-foreground">
+            Arrastra las mesas con el dedo o el ratón. Mantén pulsadas varias para juntarlas.
+            {selectedIds.length > 0 && (
+              <span className="ml-1 font-medium text-[var(--ink)]">
+                Seleccionadas: {selectedIds.length}
+              </span>
+            )}
+          </p>
+        </div>
+      )}
+
+      {!room ? (
+        <div className="flex flex-1 items-center justify-center rounded-2xl border border-dashed border-[var(--line)] bg-white/50 p-8 text-sm text-muted-foreground">
+          Crea un salón para empezar a dibujar el plano.
+        </div>
+      ) : (
+        <div className="min-h-0 flex-1 overflow-auto rounded-2xl border border-[var(--line)] bg-[var(--floor)] p-2 shadow-inner sm:p-3">
+          <div
+            ref={canvasRef}
+            className="relative mx-auto origin-top touch-none"
+            style={{
+              width: "100%",
+              maxWidth: room.width,
+              aspectRatio: `${room.width} / ${room.height}`,
+              backgroundImage:
+                "linear-gradient(to right, color-mix(in oklab, var(--line) 55%, transparent) 1px, transparent 1px), linear-gradient(to bottom, color-mix(in oklab, var(--line) 55%, transparent) 1px, transparent 1px)",
+              backgroundSize: "28px 28px",
+              backgroundColor: "color-mix(in oklab, white 70%, var(--floor))",
+            }}
+            onPointerMove={onPointerMove}
+            onPointerUp={onPointerUp}
+            onPointerCancel={onPointerUp}
+          >
+            {roomTables.map((table) => {
+              const reservation = tableStatus.get(table.id);
+              const tone = reservation
+                ? statusTone(reservation.status)
+                : null;
+              const selected = selectedIds.includes(table.id);
+              const left = `${(table.x / room.width) * 100}%`;
+              const top = `${(table.y / room.height) * 100}%`;
+              const width = `${(table.width / room.width) * 100}%`;
+              const height = `${(table.height / room.height) * 100}%`;
+
+              return (
+                <button
+                  key={table.id}
+                  type="button"
+                  onPointerDown={(e) => onPointerDown(e, table)}
+                  onDoubleClick={() => setEditingTableId(table.id)}
+                  className={cn(
+                    "absolute flex flex-col items-center justify-center border-2 text-center shadow-sm transition select-none",
+                    table.shape === "round" ? "rounded-full" : "rounded-xl",
+                    tone
+                      ? cn(tone.fill, tone.border, tone.text)
+                      : "border-[var(--brand-soft)] bg-[var(--table-free)] text-[var(--ink)]",
+                    selected && "ring-2 ring-[var(--brand)] ring-offset-2",
+                    editMode && "cursor-grab active:cursor-grabbing",
+                  )}
+                  style={{ left, top, width, height }}
+                >
+                  <span className="text-sm font-semibold leading-none sm:text-base">
+                    {table.label}
+                  </span>
+                  <span className="mt-0.5 text-[10px] opacity-80 sm:text-xs">
+                    {table.seats} pax
+                  </span>
+                  {reservation && (
+                    <span className="mt-0.5 hidden max-w-[90%] truncate text-[10px] font-medium sm:block">
+                      {reservation.guest_name.split(" ")[0]}
+                    </span>
+                  )}
+                  {editMode && (
+                    <Move className="pointer-events-none absolute right-1 top-1 size-3 opacity-50" />
+                  )}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {selectedTable && (
+        <div className="grid gap-3 rounded-xl border border-[var(--line)] bg-white p-3 sm:grid-cols-5">
+          <div className="grid gap-1">
+            <Label>Etiqueta</Label>
+            <Input
+              value={selectedTable.label}
+              onChange={(e) =>
+                setLocalTables((prev) =>
+                  prev.map((t) =>
+                    t.id === selectedTable.id
+                      ? { ...t, label: e.target.value }
+                      : t,
+                  ),
+                )
+              }
+            />
+          </div>
+          <div className="grid gap-1">
+            <Label>Comensales</Label>
+            <Input
+              type="number"
+              min={1}
+              value={selectedTable.seats}
+              onChange={(e) =>
+                setLocalTables((prev) =>
+                  prev.map((t) =>
+                    t.id === selectedTable.id
+                      ? { ...t, seats: Number(e.target.value) || 1 }
+                      : t,
+                  ),
+                )
+              }
+            />
+          </div>
+          <div className="grid gap-1">
+            <Label>Forma</Label>
+            <Select
+              value={selectedTable.shape}
+              onValueChange={(value) =>
+                setLocalTables((prev) =>
+                  prev.map((t) =>
+                    t.id === selectedTable.id
+                      ? { ...t, shape: value as DiningTable["shape"] }
+                      : t,
+                  ),
+                )
+              }
+            >
+              <SelectTrigger className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="rect">Rectangular</SelectItem>
+                <SelectItem value="round">Redonda</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="grid gap-1">
+            <Label>Ancho</Label>
+            <Input
+              type="number"
+              min={48}
+              value={Math.round(selectedTable.width)}
+              onChange={(e) =>
+                setLocalTables((prev) =>
+                  prev.map((t) =>
+                    t.id === selectedTable.id
+                      ? { ...t, width: Number(e.target.value) || 48 }
+                      : t,
+                  ),
+                )
+              }
+            />
+          </div>
+          <div className="flex items-end gap-2">
+            <Button
+              type="button"
+              onClick={() => void saveTableEdits(selectedTable)}
+              disabled={busy}
+            >
+              Guardar mesa
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => setEditingTableId(null)}
+            >
+              Cerrar
+            </Button>
+          </div>
+        </div>
+      )}
+
+      <div className="flex flex-wrap gap-3 text-xs text-muted-foreground">
+        <span className="inline-flex items-center gap-1.5">
+          <span className="size-3 rounded-sm bg-[var(--table-free)] border border-[var(--brand-soft)]" />
+          Libre
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="size-3 rounded-sm bg-[var(--status-confirmed)] border border-[var(--status-confirmed-border)]" />
+          Reservada
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="size-3 rounded-sm bg-[var(--status-arrived)] border border-[var(--status-arrived-border)]" />
+          Ha llegado
+        </span>
+      </div>
+    </div>
+  );
+}
