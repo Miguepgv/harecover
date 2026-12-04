@@ -189,7 +189,8 @@ export async function createReservation(
       s.combination.table_ids.every((id) => tableIds.includes(id)),
   );
 
-  if (!selectedFits && (input.auto_assign !== false || tableIds.length === 0)) {
+  // Auto-assign only when explicitly requested (suggestions feature paused in UI)
+  if (input.auto_assign === true && !selectedFits) {
     const best = pickBestCombination(suggestions);
     tableIds = best ? best.table_ids : [];
   }

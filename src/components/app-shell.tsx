@@ -35,7 +35,6 @@ export function AppShell() {
     error,
     needsUnlock,
     refresh,
-    fetchSuggestions,
   } = useRestaurantData();
 
   const [editMode, setEditMode] = useState(false);
@@ -81,7 +80,7 @@ export function AppShell() {
               Harecover
             </p>
             <p className="text-sm text-muted-foreground">
-              Reservas, plano del salón y asignación por comensales
+              Reservas y plano del salón
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -205,7 +204,6 @@ export function AppShell() {
               <ReservationForm
                 date={date}
                 tables={floor.tables}
-                fetchSuggestions={fetchSuggestions}
                 onCreated={refresh}
               />
             )}
@@ -222,7 +220,6 @@ export function AppShell() {
             <ReservationForm
               date={date}
               tables={floor.tables}
-              fetchSuggestions={fetchSuggestions}
               onCreated={refresh}
               onClose={() => setNewOpen(false)}
             />
@@ -239,7 +236,6 @@ export function AppShell() {
             <ReservationForm
               date={date}
               tables={floor.tables}
-              fetchSuggestions={fetchSuggestions}
               onCreated={refresh}
               initial={editing}
               onClose={() => setEditing(null)}
@@ -251,13 +247,14 @@ export function AppShell() {
       <Sheet open={combosOpen} onOpenChange={setCombosOpen}>
         <SheetContent className="w-full overflow-y-auto sm:max-w-lg">
           <SheetHeader>
-            <SheetTitle>Combinaciones de mesas</SheetTitle>
+            <SheetTitle>Configuración de combinaciones</SheetTitle>
           </SheetHeader>
           <div className="mt-4">
             {floor && (
               <CombinationsPanel
                 combinations={floor.combinations}
                 tables={floor.tables}
+                rooms={floor.rooms}
                 onRefresh={refresh}
               />
             )}

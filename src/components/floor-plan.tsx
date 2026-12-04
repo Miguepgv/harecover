@@ -117,20 +117,21 @@ export function FloorPlan({
     table: DiningTable,
   ) {
     if (!editMode) {
-      setSelectedIds((prev) =>
-        event.shiftKey || event.metaKey || event.ctrlKey
-          ? prev.includes(table.id)
-            ? prev.filter((id) => id !== table.id)
-            : [...prev, table.id]
-          : [table.id],
-      );
+      setSelectedIds([table.id]);
+      setEditingTableId(table.id);
       return;
     }
 
     event.currentTarget.setPointerCapture(event.pointerId);
-    setSelectedIds((prev) =>
-      prev.includes(table.id) ? prev : [table.id],
-    );
+    setSelectedIds((prev) => {
+      if (event.shiftKey || event.metaKey || event.ctrlKey) {
+        return prev.includes(table.id)
+          ? prev.filter((id) => id !== table.id)
+          : [...prev, table.id];
+      }
+      return [table.id];
+    });
+    setEditingTableId(table.id);
     setDrag({
       tableId: table.id,
       startX: event.clientX,
@@ -278,7 +279,9 @@ export function FloorPlan({
     }
   }
 
-  const selectedTable = roomTables.find((t) => t.id === editingTableId);
+  const selectedTable =
+    localTables.find((t) => t.id === editingTableId) ??
+    roomTables.find((t) => t.id === editingTableId);
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
@@ -454,7 +457,16 @@ export function FloorPlan({
       )}
 
       {selectedTable && (
-        <div className="grid gap-3 rounded-xl border border-[var(--line)] bg-white p-3 sm:grid-cols-5">
+        <div className="grid gap-3 rounded-xl border border-[var(--line)] bg-white p-3 sm:grid-cols-3 lg:grid-cols-6">
+          <div className="grid gap-1 sm:col-span-3 lg:col-span-6">
+            <p className="text-sm font-medium text-[var(--ink)]">
+              Editar mesa {selectedTable.label}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              Pulsa una mesa para editarla. En modo Editar plano también puedes
+              arrastrarla.
+            </p>
+          </div>
           <div className="grid gap-1">
             <Label>Etiqueta</Label>
             <Input
@@ -521,6 +533,23 @@ export function FloorPlan({
                   prev.map((t) =>
                     t.id === selectedTable.id
                       ? { ...t, width: Number(e.target.value) || 48 }
+                      : t,
+                  ),
+                )
+              }
+            />
+          </div>
+          <div className="grid gap-1">
+            <Label>Alto</Label>
+            <Input
+              type="number"
+              min={48}
+              value={Math.round(selectedTable.height)}
+              onChange={(e) =>
+                setLocalTables((prev) =>
+                  prev.map((t) =>
+                    t.id === selectedTable.id
+                      ? { ...t, height: Number(e.target.value) || 48 }
                       : t,
                   ),
                 )

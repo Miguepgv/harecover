@@ -1,40 +1,22 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Sparkles } from "lucide-react";
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import type {
-  CombinationSuggestion,
-  DiningTable,
-  Reservation,
-} from "@/lib/types";
+import type { DiningTable, Reservation } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 export function ReservationForm({
   date,
   tables,
-  fetchSuggestions,
   onCreated,
   initial,
   onClose,
 }: {
   date: string;
   tables: DiningTable[];
-  fetchSuggestions: (
-    pax: number,
-    time: string,
-    preferredTableId?: string | null,
-  ) => Promise<CombinationSuggestion[]>;
   onCreated: () => Promise<void>;
   initial?: Reservation | null;
   onClose?: () => void;
@@ -48,42 +30,14 @@ export function ReservationForm({
     initial?.preferred_table_id ?? "",
   );
   const [tableIds, setTableIds] = useState<string[]>(initial?.table_ids ?? []);
-  const [suggestions, setSuggestions] = useState<CombinationSuggestion[]>([]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
-    async function load() {
-      if (pax < 1) return;
-      const result = await fetchSuggestions(
-        pax,
-        time,
-        preferredTableId || null,
-      );
-      if (cancelled) return;
-      setSuggestions(result);
-
-      if (initial) return;
-
-      const stillValid = result.some(
-        (s) =>
-          s.available &&
-          s.combination.table_ids.length === tableIds.length &&
-          s.combination.table_ids.every((id) => tableIds.includes(id)),
-      );
-      if (!stillValid) {
-        const best = result.find((s) => s.available);
-        setTableIds(best ? best.combination.table_ids : []);
-      }
-    }
-    void load();
-    return () => {
-      cancelled = true;
-    };
-    // Intentionally exclude tableIds to avoid loops when auto-picking
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pax, time, preferredTableId, fetchSuggestions, initial]);
+  function toggleTable(id: string) {
+    setTableIds((prev) =>
+      prev.includes(id) ? prev.filter((t) => t !== id) : [...prev, id],
+    );
+  }
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -97,9 +51,9 @@ export function ReservationForm({
         phone,
         pax,
         notes,
-        preferred_table_id: preferredTableId || null,
+        preferred_table_id: preferredTableId || tableIds[0] || null,
         table_ids: tableIds,
-        auto_assign: tableIds.length === 0,
+        auto_assign: false,
       };
 
       const res = await fetch(
@@ -130,6 +84,10 @@ export function ReservationForm({
       setSaving(false);
     }
   }
+
+  const sortedTables = [...tables].sort((a, b) =>
+    a.label.localeCompare(b.label, "es", { numeric: true }),
+  );
 
   return (
     <form onSubmit={submit} className="grid gap-3">
@@ -176,27 +134,6 @@ export function ReservationForm({
           />
         </div>
         <div className="grid gap-1.5 sm:col-span-2">
-          <Label>Preferencia de mesa (opcional)</Label>
-          <Select
-            value={preferredTableId || "__none__"}
-            onValueChange={(value) =>
-              setPreferredTableId(value === "__none__" ? "" : value)
-            }
-          >
-            <SelectTrigger className="w-full">
-              <SelectValue placeholder="Sin preferencia" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="__none__">Sin preferencia</SelectItem>
-              {tables.map((table) => (
-                <SelectItem key={table.id} value={table.id}>
-                  Mesa {table.label} ({table.seats} pax)
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-        <div className="grid gap-1.5 sm:col-span-2">
           <Label htmlFor="notes">Anotaciones</Label>
           <Textarea
             id="notes"
@@ -209,58 +146,31 @@ export function ReservationForm({
       </div>
 
       <div className="rounded-xl border border-[var(--line)] bg-[var(--panel)] p-3">
-        <div className="mb-2 flex items-center gap-2 text-sm font-medium text-[var(--ink)]">
-          <Sparkles className="size-4 text-[var(--brand)]" />
-          Sugerencia de mesa por comensales
+        <Label className="mb-2 block">Mesa / mesas (opcional)</Label>
+        <p className="mb-2 text-xs text-muted-foreground">
+          Elige una o varias mesas. Las combinaciones las configuras aparte.
+        </p>
+        <div className="flex flex-wrap gap-2">
+          {sortedTables.map((table) => {
+            const active = tableIds.includes(table.id);
+            return (
+              <button
+                key={table.id}
+                type="button"
+                onClick={() => toggleTable(table.id)}
+                className={cn(
+                  "rounded-full border px-3 py-1.5 text-sm transition",
+                  active
+                    ? "border-[var(--brand)] bg-[var(--brand)] text-white"
+                    : "border-[var(--line)] bg-white hover:border-[var(--brand)]",
+                )}
+              >
+                {table.label}
+                <span className="ml-1 opacity-70">({table.seats})</span>
+              </button>
+            );
+          })}
         </div>
-        {suggestions.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            No hay combinaciones definidas para {pax} comensales. Crea
-            combinaciones en el plano (juntar mesas) o elige mesas manualmente.
-          </p>
-        ) : (
-          <div className="flex flex-col gap-2">
-            {suggestions.slice(0, 6).map((suggestion) => {
-              const active =
-                suggestion.combination.table_ids.length === tableIds.length &&
-                suggestion.combination.table_ids.every((id) =>
-                  tableIds.includes(id),
-                );
-              return (
-                <button
-                  key={suggestion.combination.id}
-                  type="button"
-                  disabled={!suggestion.available}
-                  onClick={() =>
-                    setTableIds(suggestion.combination.table_ids)
-                  }
-                  className={cn(
-                    "flex items-center justify-between rounded-lg border px-3 py-2 text-left text-sm transition",
-                    suggestion.available
-                      ? "border-[var(--line)] bg-white hover:border-[var(--brand)]"
-                      : "cursor-not-allowed border-transparent bg-black/5 opacity-60",
-                    active && "border-[var(--brand)] ring-1 ring-[var(--brand)]",
-                  )}
-                >
-                  <span>
-                    <span className="font-medium">
-                      {suggestion.combination.name}
-                    </span>
-                    <span className="ml-2 text-muted-foreground">
-                      {suggestion.combination.min_pax}–
-                      {suggestion.combination.max_pax} pax
-                    </span>
-                  </span>
-                  <span className="text-xs text-muted-foreground">
-                    {suggestion.available
-                      ? "Disponible"
-                      : suggestion.reason || "No disponible"}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        )}
       </div>
 
       {error && (
