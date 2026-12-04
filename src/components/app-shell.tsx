@@ -1,11 +1,12 @@
 "use client";
 
 import { useState } from "react";
-import { CalendarDays, LayoutGrid, List, Plus, Settings2 } from "lucide-react";
+import { CalendarDays, LayoutGrid, List, LogOut, Plus, Settings2 } from "lucide-react";
 import { FloorPlan } from "@/components/floor-plan";
 import { ReservationForm } from "@/components/reservation-form";
 import { ReservationList } from "@/components/reservation-list";
 import { CombinationsPanel } from "@/components/combinations-panel";
+import { StaffUnlock } from "@/components/staff-unlock";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -32,6 +33,7 @@ export function AppShell() {
     reservations,
     loading,
     error,
+    needsUnlock,
     refresh,
     fetchSuggestions,
   } = useRestaurantData();
@@ -46,6 +48,15 @@ export function AppShell() {
   const confirmedCount = reservations.filter(
     (r) => r.status === "confirmed",
   ).length;
+
+  if (needsUnlock) {
+    return <StaffUnlock onUnlocked={() => void refresh()} />;
+  }
+
+  async function logout() {
+    await fetch("/api/auth/logout", { method: "POST" });
+    await refresh();
+  }
 
   return (
     <div className="relative min-h-dvh overflow-hidden">
@@ -95,6 +106,16 @@ export function AppShell() {
             >
               <Settings2 className="size-4" />
               Combinaciones
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              onClick={() => void logout()}
+              title="Cerrar sesión"
+              aria-label="Cerrar sesión"
+            >
+              <LogOut className="size-4" />
             </Button>
           </div>
         </div>

@@ -14,6 +14,7 @@ export function useRestaurantData() {
   const [reservations, setReservations] = useState<Reservation[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [needsUnlock, setNeedsUnlock] = useState(false);
 
   const refresh = useCallback(async (nextDate = date) => {
     setLoading(true);
@@ -23,9 +24,19 @@ export function useRestaurantData() {
         fetch("/api/floor"),
         fetch(`/api/reservations?date=${encodeURIComponent(nextDate)}`),
       ]);
+
+      if (floorRes.status === 401 || reservationRes.status === 401) {
+        setNeedsUnlock(true);
+        setFloor(null);
+        setReservations([]);
+        return;
+      }
+
       if (!floorRes.ok || !reservationRes.ok) {
         throw new Error("No se pudieron cargar los datos");
       }
+
+      setNeedsUnlock(false);
       const floorData = (await floorRes.json()) as FloorState;
       const reservationData = (await reservationRes.json()) as {
         reservations: Reservation[];
@@ -53,6 +64,10 @@ export function useRestaurantData() {
       });
       if (preferredTableId) params.set("preferred_table_id", preferredTableId);
       const res = await fetch(`/api/reservations?${params.toString()}`);
+      if (res.status === 401) {
+        setNeedsUnlock(true);
+        return [] as CombinationSuggestion[];
+      }
       if (!res.ok) return [] as CombinationSuggestion[];
       const data = (await res.json()) as {
         suggestions: CombinationSuggestion[];
@@ -69,6 +84,7 @@ export function useRestaurantData() {
     reservations,
     loading,
     error,
+    needsUnlock,
     refresh,
     fetchSuggestions,
   };

@@ -1,30 +1,75 @@
 # MesaLista
 
-Aplicación para gestionar las reservas de un restaurante: plano editable del salón, combinaciones de mesas por número de comensales y listado del día filtrable.
+Gestión de reservas de restaurante: plano editable, combinaciones de mesas por comensales y listado del día.
 
-## Qué incluye
+## Stack recomendado
 
-- **Reservas** con nombre, hora, teléfono, pax, preferencia de mesa opcional y anotaciones
-- **Plano del salón** (varios salones): crear mesas, moverlas arrastrando, juntar/separar combinaciones
-- **Combinaciones de mesas** con rangos de comensales (ej. mesa 1 = 1–4, 1+2 = 5–8) para sugerir o asignar automáticamente
-- **Pestañas Plano / Listado**, con filtros y orden por hora, nombre, pax o mesa
-- Estado **Ha llegado**: cambia de color en el plano y en el listado
+| Pieza | Uso |
+| --- | --- |
+| **Supabase** | Postgres persistente (móvil + ordenador) |
+| **GitHub** | Código fuente |
+| **Vercel** | Hosting de la app Next.js |
 
-## Cómo arrancar
+En local, sin `DATABASE_URL`, usa una base en memoria (PGlite) con datos de ejemplo.
+
+## 1. Supabase
+
+1. Crea un proyecto en [supabase.com](https://supabase.com).
+2. Ve a **Project Settings → Database**.
+3. Copia la URI del **Connection pooling** (modo *Transaction*, puerto `6543`).
+4. Añade `?pgbouncer=true` al final si no viene.
+
+Aplica el esquema:
+
+```bash
+export DATABASE_URL="postgresql://...pooler.supabase.com:6543/postgres?pgbouncer=true"
+npm run migrate
+npm run seed   # opcional: salón de ejemplo
+```
+
+## 2. GitHub + Vercel
+
+1. Sube este repo a GitHub (o conecta el remoto que ya tengas).
+2. En [vercel.com](https://vercel.com) → **Add New Project** → importa el repo.
+3. Framework: **Next.js** (autodetectado).
+4. En **Environment Variables** añade:
+
+| Variable | Valor |
+| --- | --- |
+| `DATABASE_URL` | URI de Supabase (pooler) |
+| `STAFF_ACCESS_CODE` | Código/PIN del personal (ej. el del salón) |
+| `AUTH_COOKIE_SECRET` | (opcional) cadena larga aleatoria |
+
+5. Deploy. Abre la URL de Vercel, introduce el código de acceso y listo.
+
+Las migraciones se ejecutan en el `build` (`npm run build` → `node scripts/migrate.mjs`).
+
+## 3. Desarrollo local
 
 ```bash
 npm install
+cp .env.example .env.local
+# Rellena DATABASE_URL y STAFF_ACCESS_CODE si quieres probar contra Supabase.
+# Si dejas DATABASE_URL vacío, arranca con datos de ejemplo en memoria.
 npm run dev
 ```
 
 Abre [http://127.0.0.1:3847](http://127.0.0.1:3847).
 
-En local usa una base en memoria (PGlite) con datos de ejemplo. Al publicar en Cursor Apps con Postgres, los datos persisten entre dispositivos.
+## Funciones
 
-## Uso rápido
+- Reservas: nombre, hora, teléfono, pax, preferencia de mesa, anotaciones
+- Plano multi-salón: crear/mover mesas, juntar/separar combinaciones
+- Sugerencia y asignación automática por número de comensales
+- Pestañas **Plano** / **Listado** con filtros y orden
+- Estado **Ha llegado** (cambia color en plano y listado)
+- Pantalla de acceso con `STAFF_ACCESS_CODE` en producción
 
-1. Elige el día arriba a la derecha.
-2. En **Plano**, pulsa **Editar plano** para crear salones/mesas o juntar mesas.
-3. En **Combinaciones** define los rangos de pax (o usa “Juntar mesas” en el plano).
-4. Crea una reserva: al indicar los comensales, verás sugerencias de mesa.
-5. Cuando llegue el cliente, marca **Ha llegado** en el listado.
+## Scripts
+
+```bash
+npm run dev       # desarrollo
+npm run build     # build + migrate
+npm run migrate   # solo migraciones (necesita DATABASE_URL)
+npm run seed      # datos de ejemplo en Supabase vacío
+```

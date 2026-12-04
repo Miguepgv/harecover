@@ -2,16 +2,47 @@ import { readdir, readFile } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
 import pg from "pg";
 
-const databaseUrl = process.env.DATABASE_URL?.trim() ?? "";
+function resolveDatabaseUrl(): string {
+  return (
+    process.env.DATABASE_URL?.trim() ||
+    process.env.POSTGRES_URL?.trim() ||
+    process.env.POSTGRES_PRISMA_URL?.trim() ||
+    process.env.SUPABASE_DB_URL?.trim() ||
+    ""
+  );
+}
+
+const databaseUrl = resolveDatabaseUrl();
+const isServerless = Boolean(process.env.VERCEL);
 let pool: pg.Pool | undefined;
 let local: Promise<PGlite> | undefined;
+
+function needsSsl(url: string): boolean {
+  const lower = url.toLowerCase();
+  return (
+    lower.includes("supabase.co") ||
+    lower.includes("sslmode=require") ||
+    lower.includes("neon.tech") ||
+    Boolean(process.env.DATABASE_SSL)
+  );
+}
+
+export function usingRemoteDatabase(): boolean {
+  return databaseUrl !== "";
+}
 
 export async function sql<T = Record<string, unknown>>(
   text: string,
   params: unknown[] = [],
 ): Promise<T[]> {
   if (databaseUrl !== "") {
-    pool ??= new pg.Pool({ connectionString: databaseUrl, max: 5 });
+    pool ??= new pg.Pool({
+      connectionString: databaseUrl,
+      max: isServerless ? 1 : 5,
+      idleTimeoutMillis: isServerless ? 1000 : 10000,
+      connectionTimeoutMillis: 10000,
+      ssl: needsSsl(databaseUrl) ? { rejectUnauthorized: false } : undefined,
+    });
     return (await pool.query(text, params)).rows as T[];
   }
   local ??= startLocal().catch((error: unknown) => {
