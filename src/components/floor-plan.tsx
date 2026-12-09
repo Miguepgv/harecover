@@ -75,8 +75,11 @@ export function FloorPlan({
     [localTables, roomId],
   );
 
+  // Sync from server only when not dragging — clearing drag used to
+  // reapply stale props and snap the table back to its old spot.
   useEffect(() => {
-    if (!drag) setLocalTables(tables);
+    if (drag) return;
+    setLocalTables(tables);
   }, [tables, drag]);
 
   const tableStatus = useMemo(() => {
@@ -107,11 +110,14 @@ export function FloorPlan({
   }, [combinations, selectedIds]);
 
   async function persistPosition(tableId: string, x: number, y: number) {
-    await fetch(`/api/tables/${tableId}`, {
+    const res = await fetch(`/api/tables/${tableId}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ x, y }),
     });
+    if (!res.ok) {
+      throw new Error("No se pudo guardar la posición de la mesa");
+    }
   }
 
   function onPointerDown(
@@ -124,7 +130,9 @@ export function FloorPlan({
       return;
     }
 
+    event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
+
     setSelectedIds((prev) => {
       if (event.shiftKey || event.metaKey || event.ctrlKey) {
         return prev.includes(table.id)
@@ -134,49 +142,78 @@ export function FloorPlan({
       return [table.id];
     });
     setEditingTableId(table.id);
-    setDrag({
+
+    const start: DragState = {
       tableId: table.id,
       startX: event.clientX,
       startY: event.clientY,
       originX: table.x,
       originY: table.y,
-    });
-  }
+    };
+    setDrag(start);
 
-  function onPointerMove(event: React.PointerEvent) {
-    if (!drag || !room) return;
-    const dx = event.clientX - drag.startX;
-    const dy = event.clientY - drag.startY;
-    const scale =
-      (canvasRef.current?.clientWidth ?? room.width) / room.width;
-    const nextX = Math.max(
-      0,
-      Math.min(
-        room.width - 40,
-        drag.originX + dx / scale,
-      ),
-    );
-    const nextY = Math.max(
-      0,
-      Math.min(
-        room.height - 40,
-        drag.originY + dy / scale,
-      ),
-    );
-    setLocalTables((prev) =>
-      prev.map((t) =>
-        t.id === drag.tableId ? { ...t, x: nextX, y: nextY } : t,
-      ),
-    );
-  }
+    // Keep latest coords out of React closures so pointerup never
+    // persists a stale position or gets overwritten by props sync.
+    let latestX = table.x;
+    let latestY = table.y;
+    const roomWidth = room?.width ?? 900;
+    const roomHeight = room?.height ?? 640;
+    const pointerId = event.pointerId;
+    const target = event.currentTarget;
 
-  async function onPointerUp() {
-    if (!drag) return;
-    const table = localTables.find((t) => t.id === drag.tableId);
-    setDrag(null);
-    if (table) {
-      await persistPosition(table.id, table.x, table.y);
-    }
+    const onMove = (e: PointerEvent) => {
+      if (e.pointerId !== pointerId) return;
+      const scale =
+        (canvasRef.current?.clientWidth ?? roomWidth) / roomWidth;
+      latestX = Math.max(
+        0,
+        Math.min(roomWidth - 40, start.originX + (e.clientX - start.startX) / scale),
+      );
+      latestY = Math.max(
+        0,
+        Math.min(roomHeight - 40, start.originY + (e.clientY - start.startY) / scale),
+      );
+      setLocalTables((prev) =>
+        prev.map((t) =>
+          t.id === start.tableId ? { ...t, x: latestX, y: latestY } : t,
+        ),
+      );
+    };
+
+    const onUp = (e: PointerEvent) => {
+      if (e.pointerId !== pointerId) return;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      try {
+        target.releasePointerCapture(pointerId);
+      } catch {
+        /* already released */
+      }
+
+      const x = latestX;
+      const y = latestY;
+      setLocalTables((prev) =>
+        prev.map((t) =>
+          t.id === start.tableId ? { ...t, x, y } : t,
+        ),
+      );
+      setDrag(null);
+
+      void (async () => {
+        try {
+          await persistPosition(start.tableId, x, y);
+          await onRefresh();
+        } catch (err) {
+          console.error(err);
+          await onRefresh();
+        }
+      })();
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
   }
 
   async function addTable() {
@@ -492,9 +529,6 @@ export function FloorPlan({
               backgroundSize: "28px 28px",
               backgroundColor: "color-mix(in oklab, white 70%, var(--floor))",
             }}
-            onPointerMove={onPointerMove}
-            onPointerUp={onPointerUp}
-            onPointerCancel={onPointerUp}
           >
             {roomTables.map((table) => {
               const reservation = tableStatus.get(table.id);
