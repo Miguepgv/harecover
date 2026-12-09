@@ -25,9 +25,36 @@ import type {
   Reservation,
   Room,
   TableCombination,
+  TableHeightPreset,
+  TableShape,
+  TableSizePreset,
 } from "@/lib/types";
 import { statusTone } from "@/lib/status";
+import { withPresetDimensions } from "@/lib/table-presets";
 import { cn } from "@/lib/utils";
+
+function patchTablePresets(
+  table: DiningTable,
+  patch: Partial<
+    Pick<
+      DiningTable,
+      "size_preset" | "height_preset" | "shape" | "min_seats" | "seats" | "label"
+    >
+  >,
+): DiningTable {
+  const next = withPresetDimensions({
+    size_preset: patch.size_preset ?? table.size_preset,
+    height_preset: patch.height_preset ?? table.height_preset,
+    shape: patch.shape ?? table.shape,
+    min_seats: patch.min_seats ?? table.min_seats,
+    seats: patch.seats ?? table.seats,
+  });
+  return {
+    ...table,
+    ...patch,
+    ...next,
+  };
+}
 
 type DragState = {
   tableId: string;
@@ -259,8 +286,11 @@ export function FloorPlan({
           room_id: roomId,
           x: 40 + roomTables.length * 24,
           y: 40 + roomTables.length * 16,
+          size_preset: "medium",
+          height_preset: "low",
+          shape: "square",
+          min_seats: 2,
           seats: 4,
-          shape: "rect",
         }),
       });
       await onRefresh();
@@ -374,9 +404,10 @@ export function FloorPlan({
         body: JSON.stringify({
           label: table.label,
           seats: table.seats,
+          min_seats: table.min_seats,
           shape: table.shape,
-          width: table.width,
-          height: table.height,
+          size_preset: table.size_preset,
+          height_preset: table.height_preset,
         }),
       });
       setEditingTableId(null);
@@ -581,7 +612,13 @@ export function FloorPlan({
                   onDoubleClick={() => setEditingTableId(table.id)}
                   className={cn(
                     "absolute flex flex-col items-center justify-center border-2 text-center shadow-sm transition select-none",
-                    table.shape === "round" ? "rounded-full" : "rounded-xl",
+                    table.shape === "round"
+                      ? "rounded-full"
+                      : table.shape === "square"
+                        ? "rounded-xl"
+                        : "rounded-lg",
+                    table.height_preset === "high" &&
+                      "shadow-[inset_0_0_0_2px_rgba(0,0,0,0.14)]",
                     tone
                       ? cn(tone.fill, tone.border, tone.text)
                       : "border-[var(--brand-soft)] bg-[var(--table-free)] text-[var(--ink)]",
@@ -594,8 +631,13 @@ export function FloorPlan({
                     {table.label}
                   </span>
                   <span className="mt-0.5 text-[10px] opacity-80 sm:text-xs">
-                    {table.seats} pax
+                    {table.min_seats ?? 1}-{table.seats}
                   </span>
+                  {table.height_preset === "high" && (
+                    <span className="text-[9px] font-medium uppercase tracking-wide opacity-70">
+                      alta
+                    </span>
+                  )}
                   {reservation && (
                     <span className="mt-0.5 hidden max-w-[90%] truncate text-[10px] font-medium sm:block">
                       {reservation.guest_name.split(" ")[0]}
@@ -612,14 +654,14 @@ export function FloorPlan({
       )}
 
       {selectedTable && (
-        <div className="grid gap-3 rounded-xl border border-[var(--line)] bg-white p-3 sm:grid-cols-3 lg:grid-cols-6">
-          <div className="grid gap-1 sm:col-span-3 lg:col-span-6">
+        <div className="grid gap-3 rounded-xl border border-[var(--line)] bg-white p-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-1 sm:col-span-2 lg:col-span-4">
             <p className="text-sm font-medium text-[var(--ink)]">
               Editar mesa {selectedTable.label}
             </p>
             <p className="text-xs text-muted-foreground">
-              Pulsa una mesa para editarla. En modo Editar plano también puedes
-              arrastrarla.
+              Sin medidas: elige altura, tamaño y forma. Por defecto baja,
+              mediana y cuadrada.
             </p>
           </div>
           <div className="grid gap-1">
@@ -638,31 +680,16 @@ export function FloorPlan({
             />
           </div>
           <div className="grid gap-1">
-            <Label>Comensales</Label>
-            <Input
-              type="number"
-              min={1}
-              value={selectedTable.seats}
-              onChange={(e) =>
-                setLocalTables((prev) =>
-                  prev.map((t) =>
-                    t.id === selectedTable.id
-                      ? { ...t, seats: Number(e.target.value) || 1 }
-                      : t,
-                  ),
-                )
-              }
-            />
-          </div>
-          <div className="grid gap-1">
-            <Label>Forma</Label>
+            <Label>Altura</Label>
             <Select
-              value={selectedTable.shape}
+              value={selectedTable.height_preset ?? "low"}
               onValueChange={(value) =>
                 setLocalTables((prev) =>
                   prev.map((t) =>
                     t.id === selectedTable.id
-                      ? { ...t, shape: value as DiningTable["shape"] }
+                      ? patchTablePresets(t, {
+                          height_preset: value as TableHeightPreset,
+                        })
                       : t,
                   ),
                 )
@@ -672,22 +699,76 @@ export function FloorPlan({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
+                <SelectItem value="low">Baja</SelectItem>
+                <SelectItem value="high">Alta</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="grid gap-1">
+            <Label>Tamaño</Label>
+            <Select
+              value={selectedTable.size_preset ?? "medium"}
+              onValueChange={(value) =>
+                setLocalTables((prev) =>
+                  prev.map((t) =>
+                    t.id === selectedTable.id
+                      ? patchTablePresets(t, {
+                          size_preset: value as TableSizePreset,
+                        })
+                      : t,
+                  ),
+                )
+              }
+            >
+              <SelectTrigger className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="small">Pequeña</SelectItem>
+                <SelectItem value="medium">Mediana</SelectItem>
+                <SelectItem value="large">Grande</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="grid gap-1">
+            <Label>Forma</Label>
+            <Select
+              value={selectedTable.shape ?? "square"}
+              onValueChange={(value) =>
+                setLocalTables((prev) =>
+                  prev.map((t) =>
+                    t.id === selectedTable.id
+                      ? patchTablePresets(t, {
+                          shape: value as TableShape,
+                        })
+                      : t,
+                  ),
+                )
+              }
+            >
+              <SelectTrigger className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="square">Cuadrada</SelectItem>
                 <SelectItem value="rect">Rectangular</SelectItem>
                 <SelectItem value="round">Redonda</SelectItem>
               </SelectContent>
             </Select>
           </div>
           <div className="grid gap-1">
-            <Label>Ancho</Label>
+            <Label>Comensales mín.</Label>
             <Input
               type="number"
-              min={48}
-              value={Math.round(selectedTable.width)}
+              min={1}
+              value={selectedTable.min_seats ?? 1}
               onChange={(e) =>
                 setLocalTables((prev) =>
                   prev.map((t) =>
                     t.id === selectedTable.id
-                      ? { ...t, width: Number(e.target.value) || 48 }
+                      ? patchTablePresets(t, {
+                          min_seats: Number(e.target.value) || 1,
+                        })
                       : t,
                   ),
                 )
@@ -695,23 +776,25 @@ export function FloorPlan({
             />
           </div>
           <div className="grid gap-1">
-            <Label>Alto</Label>
+            <Label>Comensales máx.</Label>
             <Input
               type="number"
-              min={48}
-              value={Math.round(selectedTable.height)}
+              min={1}
+              value={selectedTable.seats}
               onChange={(e) =>
                 setLocalTables((prev) =>
                   prev.map((t) =>
                     t.id === selectedTable.id
-                      ? { ...t, height: Number(e.target.value) || 48 }
+                      ? patchTablePresets(t, {
+                          seats: Number(e.target.value) || 1,
+                        })
                       : t,
                   ),
                 )
               }
             />
           </div>
-          <div className="flex items-end gap-2">
+          <div className="flex items-end gap-2 sm:col-span-2 lg:col-span-2">
             <Button
               type="button"
               onClick={() => void saveTableEdits(selectedTable)}

@@ -1,5 +1,10 @@
 import { sql } from "@/lib/db";
 import { pickBestCombination, suggestCombinations } from "@/lib/suggestions";
+import {
+  DEFAULT_TABLE_PRESETS,
+  normalizeTableRow,
+  withPresetDimensions,
+} from "@/lib/table-presets";
 import type {
   CreateReservationInput,
   DiningTable,
@@ -8,7 +13,9 @@ import type {
   ReservationStatus,
   Room,
   TableCombination,
+  TableHeightPreset,
   TableShape,
+  TableSizePreset,
   Venue,
 } from "@/lib/types";
 import { DEFAULT_VENUE_ID } from "@/lib/types";
@@ -38,7 +45,10 @@ type TableRow = {
   width: number;
   height: number;
   seats: number;
-  shape: TableShape;
+  min_seats?: number;
+  shape: string;
+  size_preset?: string;
+  height_preset?: string;
 };
 
 type CombinationRow = {
@@ -149,7 +159,7 @@ export async function getFloorState(venueId?: string | null): Promise<FloorState
     venue,
     venues,
     rooms: rooms as Room[],
-    tables: tables as DiningTable[],
+    tables: tables.map((row) => normalizeTableRow(row)),
     combinations: combinations.map((c) => ({
       ...c,
       table_ids: membersByCombination.get(c.id) ?? [],
@@ -435,7 +445,10 @@ export async function createTable(input: {
   x?: number;
   y?: number;
   seats?: number;
+  min_seats?: number;
   shape?: TableShape;
+  size_preset?: TableSizePreset;
+  height_preset?: TableHeightPreset;
 }): Promise<DiningTable> {
   const existing = await sql<{ label: string }>(
     "select label from dining_tables where room_id = $1",
@@ -449,21 +462,37 @@ export async function createTable(input: {
     label = String(n);
   }
 
+  const presets = withPresetDimensions({
+    size_preset: input.size_preset ?? DEFAULT_TABLE_PRESETS.size_preset,
+    height_preset: input.height_preset ?? DEFAULT_TABLE_PRESETS.height_preset,
+    shape: input.shape ?? DEFAULT_TABLE_PRESETS.shape,
+    min_seats: input.min_seats ?? DEFAULT_TABLE_PRESETS.min_seats,
+    seats: input.seats ?? DEFAULT_TABLE_PRESETS.seats,
+  });
+
   const rows = await sql<TableRow>(
-    `insert into dining_tables (room_id, label, x, y, seats, shape)
-     values ($1, $2, $3, $4, $5, $6)
+    `insert into dining_tables (
+       room_id, label, x, y, width, height, seats, min_seats,
+       shape, size_preset, height_preset
+     )
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
      returning *`,
     [
       input.room_id,
       label,
       input.x ?? 48,
       input.y ?? 48,
-      input.seats ?? 4,
-      input.shape ?? "rect",
+      presets.width,
+      presets.height,
+      presets.seats,
+      presets.min_seats,
+      presets.shape,
+      presets.size_preset,
+      presets.height_preset,
     ],
   );
 
-  const table = rows[0];
+  const table = normalizeTableRow(rows[0]);
   const roomRows = await sql<{ venue_id: string }>(
     "select venue_id from rooms where id = $1",
     [table.room_id],
@@ -473,7 +502,7 @@ export async function createTable(input: {
     `insert into table_combinations (name, min_pax, max_pax, priority, venue_id)
      values ($1, $2, $3, $4, $5)
      returning id`,
-    [`Mesa ${table.label}`, 1, table.seats, 100, venueId],
+    [`Mesa ${table.label}`, table.min_seats, table.seats, 100, venueId],
   );
   if (combo[0]) {
     await sql(
@@ -491,7 +520,17 @@ export async function updateTable(
   patch: Partial<
     Pick<
       DiningTable,
-      "label" | "x" | "y" | "width" | "height" | "seats" | "shape" | "room_id"
+      | "label"
+      | "x"
+      | "y"
+      | "width"
+      | "height"
+      | "seats"
+      | "min_seats"
+      | "shape"
+      | "size_preset"
+      | "height_preset"
+      | "room_id"
     >
   >,
 ): Promise<DiningTable | null> {
@@ -500,7 +539,14 @@ export async function updateTable(
     [id],
   );
   if (current.length === 0) return null;
-  const row = current[0];
+  const row = normalizeTableRow(current[0]);
+  const next = withPresetDimensions({
+    size_preset: patch.size_preset ?? row.size_preset,
+    height_preset: patch.height_preset ?? row.height_preset,
+    shape: patch.shape ?? row.shape,
+    min_seats: patch.min_seats ?? row.min_seats,
+    seats: patch.seats ?? row.seats,
+  });
   const rows = await sql<TableRow>(
     `update dining_tables set
       room_id = $2,
@@ -510,7 +556,10 @@ export async function updateTable(
       width = $6,
       height = $7,
       seats = $8,
-      shape = $9
+      min_seats = $9,
+      shape = $10,
+      size_preset = $11,
+      height_preset = $12
      where id = $1
      returning *`,
     [
@@ -519,13 +568,16 @@ export async function updateTable(
       patch.label?.trim() || row.label,
       patch.x ?? row.x,
       patch.y ?? row.y,
-      patch.width ?? row.width,
-      patch.height ?? row.height,
-      patch.seats ?? row.seats,
-      patch.shape ?? row.shape,
+      next.width,
+      next.height,
+      next.seats,
+      next.min_seats,
+      next.shape,
+      next.size_preset,
+      next.height_preset,
     ],
   );
-  return rows[0] ?? null;
+  return rows[0] ? normalizeTableRow(rows[0]) : null;
 }
 
 export async function deleteTable(id: string): Promise<boolean> {

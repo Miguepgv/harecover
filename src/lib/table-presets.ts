@@ -1,0 +1,111 @@
+import type {
+  DiningTable,
+  TableHeightPreset,
+  TableShape,
+  TableSizePreset,
+} from "@/lib/types";
+
+const SIZE_PX: Record<TableSizePreset, number> = {
+  small: 64,
+  medium: 88,
+  large: 120,
+};
+
+export const DEFAULT_TABLE_PRESETS = {
+  size_preset: "medium" as TableSizePreset,
+  height_preset: "low" as TableHeightPreset,
+  shape: "square" as TableShape,
+  min_seats: 2,
+  seats: 4,
+};
+
+export function dimensionsForPreset(
+  size: TableSizePreset,
+  shape: TableShape,
+): { width: number; height: number } {
+  const base = SIZE_PX[size] ?? SIZE_PX.medium;
+  if (shape === "rect") {
+    return { width: Math.round(base * 1.4), height: base };
+  }
+  return { width: base, height: base };
+}
+
+export function inferSizePreset(width: number, height: number): TableSizePreset {
+  const base = Math.min(width, height);
+  if (base < 76) return "small";
+  if (base > 104) return "large";
+  return "medium";
+}
+
+export function normalizeTableRow(row: {
+  id: string;
+  room_id: string;
+  label: string;
+  x: number | string;
+  y: number | string;
+  width: number | string;
+  height: number | string;
+  seats: number | string;
+  min_seats?: number | string | null;
+  shape: string;
+  size_preset?: string | null;
+  height_preset?: string | null;
+}): DiningTable {
+  const rawShape = String(row.shape);
+  const shape = (["square", "rect", "round"].includes(rawShape)
+    ? rawShape
+    : "square") as TableShape;
+  const size_preset = (
+    ["small", "medium", "large"].includes(String(row.size_preset ?? ""))
+      ? row.size_preset
+      : inferSizePreset(Number(row.width), Number(row.height))
+  ) as TableSizePreset;
+  const height_preset = (
+    ["low", "high"].includes(String(row.height_preset ?? ""))
+      ? row.height_preset
+      : "low"
+  ) as TableHeightPreset;
+  const seats = Number(row.seats) || 4;
+  const min_seats = Math.max(
+    1,
+    Math.min(seats, Number(row.min_seats) || 1),
+  );
+  const dims = dimensionsForPreset(size_preset, shape);
+
+  return {
+    id: String(row.id),
+    room_id: String(row.room_id),
+    label: String(row.label),
+    x: Number(row.x),
+    y: Number(row.y),
+    width: dims.width,
+    height: dims.height,
+    seats,
+    min_seats,
+    shape,
+    size_preset,
+    height_preset,
+  };
+}
+
+export function withPresetDimensions(
+  table: Pick<
+    DiningTable,
+    "size_preset" | "shape" | "height_preset" | "min_seats" | "seats"
+  > &
+    Partial<DiningTable>,
+): Pick<DiningTable, "width" | "height" | "size_preset" | "shape" | "height_preset" | "min_seats" | "seats"> {
+  const size_preset = table.size_preset ?? "medium";
+  const shape = table.shape ?? "square";
+  const dims = dimensionsForPreset(size_preset, shape);
+  const seats = Math.max(1, table.seats ?? 4);
+  const min_seats = Math.max(1, Math.min(seats, table.min_seats ?? 1));
+  return {
+    ...dims,
+    size_preset,
+    shape,
+    height_preset: table.height_preset ?? "low",
+    min_seats,
+    seats,
+  };
+}

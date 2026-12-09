@@ -4,7 +4,9 @@ export type ReservationStatus =
   | "completed"
   | "cancelled";
 
-export type TableShape = "rect" | "round";
+export type TableShape = "square" | "rect" | "round";
+export type TableSizePreset = "small" | "medium" | "large";
+export type TableHeightPreset = "low" | "high";
 
 export interface Venue {
   id: string;
@@ -29,8 +31,13 @@ export interface DiningTable {
   y: number;
   width: number;
   height: number;
+  /** Capacidad máxima de comensales */
   seats: number;
+  /** Capacidad mínima de comensales */
+  min_seats: number;
   shape: TableShape;
+  size_preset: TableSizePreset;
+  height_preset: TableHeightPreset;
 }
 
 export interface TableCombination {
