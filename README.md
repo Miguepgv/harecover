@@ -55,14 +55,15 @@ Si el plano no carga o falta multi-bar, pega en el **SQL Editor** de Supabase (e
 npm install
 cp .env.example .env.local
 # Rellena DATABASE_URL y STAFF_ACCESS_CODE para probar contra Supabase.
-npm run dev:auto
+npm run dev
 ```
 
 Abre [http://127.0.0.1:3847](http://127.0.0.1:3847).
 
-`npm run dev:auto` deja el servidor en marcha y hace `git pull` cada ~20 s
-cuando no tienes cambios locales sin guardar en git, así los pushes del agente
-recargan solos. Si solo editas tú el código, basta con `npm run dev`.
+`npm run dev` deja el servidor en marcha y hace `git pull` cada ~8 s
+cuando no tienes cambios locales sin commit, así los pushes del agente
+recargan solos. Sin auto-pull: `npm run dev:plain`. Actualizar a mano:
+`npm run actualizar` o doble clic en `actualizar.cmd`.
 
 ## Funciones
 
@@ -76,9 +77,10 @@ recargan solos. Si solo editas tú el código, basta con `npm run dev`.
 ## Scripts
 
 ```bash
-npm run dev       # desarrollo (sin auto-pull)
-npm run dev:auto  # desarrollo + pull automático desde GitHub
-npm run build     # build + migrate
-npm run migrate   # solo migraciones (necesita DATABASE_URL)
-npm run seed      # datos de ejemplo en Supabase vacío
+npm run dev         # desarrollo + pull automático desde GitHub
+npm run dev:plain   # desarrollo sin auto-pull
+npm run actualizar  # solo git pull
+npm run build       # build + migrate
+npm run migrate     # solo migraciones (necesita DATABASE_URL)
+npm run seed        # datos de ejemplo en Supabase vacío
 ```

@@ -3,8 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev --turbopack -H 127.0.0.1 -p 3847",
+    "dev": "node scripts/dev-auto.mjs",
+    "dev:plain": "next dev --turbopack -H 127.0.0.1 -p 3847",
     "dev:auto": "node scripts/dev-auto.mjs",
+    "actualizar": "git fetch origin main && git pull --ff-only origin main",
     "build": "next build && node scripts/migrate.mjs",
     "start": "next start -H 127.0.0.1 -p 3847",
     "lint": "next lint",
