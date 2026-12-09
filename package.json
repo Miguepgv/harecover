@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev --turbopack -H 127.0.0.1 -p 3847",
+    "dev:auto": "node scripts/dev-auto.mjs",
     "build": "next build && node scripts/migrate.mjs",
     "start": "next start -H 127.0.0.1 -p 3847",
     "lint": "next lint",
