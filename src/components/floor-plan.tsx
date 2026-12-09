@@ -64,6 +64,11 @@ export function FloorPlan({
   const [newRoomName, setNewRoomName] = useState("");
   const [editingTableId, setEditingTableId] = useState<string | null>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<DragState | null>(null);
+  /** Positions we just saved; win over stale floor refreshes until server catches up. */
+  const pendingPosRef = useRef(new Map<string, { x: number; y: number }>());
+
+  dragRef.current = drag;
 
   const roomId = rooms.some((r) => r.id === activeRoomId)
     ? activeRoomId
@@ -75,12 +80,26 @@ export function FloorPlan({
     [localTables, roomId],
   );
 
-  // Sync from server only when not dragging — clearing drag used to
-  // reapply stale props and snap the table back to its old spot.
   useEffect(() => {
-    if (drag) return;
-    setLocalTables(tables);
-  }, [tables, drag]);
+    // Do not depend on `drag`: clearing drag must not re-apply old props.
+    if (dragRef.current) return;
+    setLocalTables(
+      tables.map((t) => {
+        const pending = pendingPosRef.current.get(t.id);
+        if (!pending) return t;
+        const serverX = Number(t.x);
+        const serverY = Number(t.y);
+        if (
+          Math.abs(serverX - pending.x) < 0.5 &&
+          Math.abs(serverY - pending.y) < 0.5
+        ) {
+          pendingPosRef.current.delete(t.id);
+          return t;
+        }
+        return { ...t, x: pending.x, y: pending.y };
+      }),
+    );
+  }, [tables]);
 
   const tableStatus = useMemo(() => {
     const map = new Map<string, Reservation>();
@@ -118,6 +137,7 @@ export function FloorPlan({
     if (!res.ok) {
       throw new Error("No se pudo guardar la posición de la mesa");
     }
+    return (await res.json()) as DiningTable;
   }
 
   function onPointerDown(
@@ -150,10 +170,9 @@ export function FloorPlan({
       originX: table.x,
       originY: table.y,
     };
+    dragRef.current = start;
     setDrag(start);
 
-    // Keep latest coords out of React closures so pointerup never
-    // persists a stale position or gets overwritten by props sync.
     let latestX = table.x;
     let latestY = table.y;
     const roomWidth = room?.width ?? 900;
@@ -180,11 +199,11 @@ export function FloorPlan({
       );
     };
 
-    const onUp = (e: PointerEvent) => {
+    const finish = (e: PointerEvent) => {
       if (e.pointerId !== pointerId) return;
       window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
       try {
         target.releasePointerCapture(pointerId);
       } catch {
@@ -193,27 +212,40 @@ export function FloorPlan({
 
       const x = latestX;
       const y = latestY;
+      pendingPosRef.current.set(start.tableId, { x, y });
       setLocalTables((prev) =>
         prev.map((t) =>
           t.id === start.tableId ? { ...t, x, y } : t,
         ),
       );
+      dragRef.current = null;
       setDrag(null);
 
       void (async () => {
         try {
-          await persistPosition(start.tableId, x, y);
-          await onRefresh();
+          const saved = await persistPosition(start.tableId, x, y);
+          pendingPosRef.current.set(start.tableId, {
+            x: Number(saved.x),
+            y: Number(saved.y),
+          });
+          setLocalTables((prev) =>
+            prev.map((t) =>
+              t.id === start.tableId
+                ? { ...t, x: Number(saved.x), y: Number(saved.y) }
+                : t,
+            ),
+          );
         } catch (err) {
           console.error(err);
+          pendingPosRef.current.delete(start.tableId);
           await onRefresh();
         }
       })();
     };
 
     window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
   }
 
   async function addTable() {
