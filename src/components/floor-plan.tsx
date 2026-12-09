@@ -220,6 +220,30 @@ export function FloorPlan({
     }
   }
 
+  async function deleteActiveRoom() {
+    if (!roomId || !room) return;
+    const label = room.name;
+    const ok = window.confirm(
+      `¿Eliminar el salón «${label}» y todas sus mesas? Esta acción no se puede deshacer.`,
+    );
+    if (!ok) return;
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/rooms/${roomId}`, { method: "DELETE" });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        window.alert(body.error || "No se pudo eliminar el salón");
+        return;
+      }
+      setSelectedIds([]);
+      setEditingTableId(null);
+      setActiveRoomId("");
+      await onRefresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function joinSelected() {
     if (selectedIds.length < 2) return;
     setBusy(true);
@@ -381,6 +405,16 @@ export function FloorPlan({
             <Button type="button" size="sm" variant="secondary" onClick={addRoom} disabled={busy}>
               <Plus className="size-4" />
               Crear salón
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="destructive"
+              onClick={deleteActiveRoom}
+              disabled={busy || !roomId}
+            >
+              <Trash2 className="size-4" />
+              Borrar salón
             </Button>
           </div>
           <p className="w-full text-xs text-muted-foreground">
