@@ -220,16 +220,14 @@ export function FloorPlan({
     }
   }
 
-  async function deleteActiveRoom() {
-    if (!roomId || !room) return;
-    const label = room.name;
+  async function removeRoom(targetId: string, label: string) {
     const ok = window.confirm(
       `¿Eliminar el salón «${label}» y todas sus mesas? Esta acción no se puede deshacer.`,
     );
     if (!ok) return;
     setBusy(true);
     try {
-      const res = await fetch(`/api/rooms/${roomId}`, { method: "DELETE" });
+      const res = await fetch(`/api/rooms/${targetId}`, { method: "DELETE" });
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
         window.alert(body.error || "No se pudo eliminar el salón");
@@ -237,11 +235,18 @@ export function FloorPlan({
       }
       setSelectedIds([]);
       setEditingTableId(null);
-      setActiveRoomId("");
+      if (activeRoomId === targetId || roomId === targetId) {
+        setActiveRoomId("");
+      }
       await onRefresh();
     } finally {
       setBusy(false);
     }
+  }
+
+  async function deleteActiveRoom() {
+    if (!roomId || !room) return;
+    await removeRoom(roomId, room.name);
   }
 
   async function joinSelected() {
@@ -321,22 +326,49 @@ export function FloorPlan({
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex flex-wrap gap-1.5">
           {rooms.map((r) => (
-            <button
+            <div
               key={r.id}
-              type="button"
-              onClick={() => {
-                setActiveRoomId(r.id);
-                setSelectedIds([]);
-              }}
               className={cn(
-                "rounded-full px-3 py-1.5 text-sm font-medium transition",
+                "inline-flex items-center overflow-hidden rounded-full text-sm font-medium",
                 r.id === roomId
                   ? "bg-[var(--brand)] text-white"
-                  : "bg-white/70 text-[var(--ink)] hover:bg-white",
+                  : "bg-white/70 text-[var(--ink)]",
               )}
             >
-              {r.name}
-            </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveRoomId(r.id);
+                  setSelectedIds([]);
+                }}
+                className={cn(
+                  "px-3 py-1.5 transition",
+                  r.id !== roomId && "hover:bg-white",
+                )}
+              >
+                {r.name}
+              </button>
+              {editMode && (
+                <button
+                  type="button"
+                  title={`Borrar salón «${r.name}»`}
+                  aria-label={`Borrar salón ${r.name}`}
+                  disabled={busy}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void removeRoom(r.id, r.name);
+                  }}
+                  className={cn(
+                    "border-l px-2 py-1.5 transition",
+                    r.id === roomId
+                      ? "border-white/30 hover:bg-white/15"
+                      : "border-[var(--line)] text-destructive hover:bg-red-50",
+                  )}
+                >
+                  <Trash2 className="size-3.5" />
+                </button>
+              )}
+            </div>
           ))}
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-2">
@@ -406,19 +438,21 @@ export function FloorPlan({
               <Plus className="size-4" />
               Crear salón
             </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="destructive"
-              onClick={deleteActiveRoom}
-              disabled={busy || !roomId}
-            >
-              <Trash2 className="size-4" />
-              Borrar salón
-            </Button>
           </div>
+          <Button
+            type="button"
+            size="sm"
+            variant="destructive"
+            onClick={deleteActiveRoom}
+            disabled={busy || !roomId}
+            className="w-full sm:w-auto"
+          >
+            <Trash2 className="size-4" />
+            Borrar salón actual
+          </Button>
           <p className="w-full text-xs text-muted-foreground">
             Arrastra las mesas con el dedo o el ratón. Mantén pulsadas varias para juntarlas.
+            En modo edición, la papelera de cada pestaña borra ese salón.
             {selectedIds.length > 0 && (
               <span className="ml-1 font-medium text-[var(--ink)]">
                 Seleccionadas: {selectedIds.length}
