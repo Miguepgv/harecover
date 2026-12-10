@@ -1,8 +1,97 @@
 import type {
   CombinationSuggestion,
+  DiningTable,
   Reservation,
   TableCombination,
 } from "@/lib/types";
+
+export function tablesForParty(
+  pax: number,
+  tables: DiningTable[],
+  combinations: TableCombination[],
+) {
+  const matching = combinations
+    .filter(
+      (combo) =>
+        combo.table_ids.length >= 2 &&
+        combo.min_pax <= pax &&
+        pax <= combo.max_pax,
+    )
+    .sort((a, b) => a.name.localeCompare(b.name, "es", { numeric: true }));
+  const useful = new Set<string>();
+  for (const combo of matching) {
+    for (const id of combo.table_ids) useful.add(id);
+  }
+  for (const table of tables) {
+    const min = table.min_seats ?? 1;
+    const max = table.seats ?? min;
+    if (min <= pax && pax <= max) useful.add(table.id);
+  }
+  return { matching, useful };
+}
+
+function sameTableSet(left: string[], right: string[]) {
+  if (left.length !== right.length) return false;
+  const a = [...left].sort();
+  const b = [...right].sort();
+  return a.every((id, index) => id === b[index]);
+}
+
+/** Capacidad de las mesas elegidas frente a los comensales de la reserva. */
+export function selectionFit(
+  pax: number,
+  tableIds: string[],
+  tables: DiningTable[],
+  combinations: TableCombination[],
+):
+  | { ok: true }
+  | {
+      ok: false;
+      min: number;
+      max: number;
+      labels: string[];
+      reason: "more" | "fewer";
+    } {
+  if (tableIds.length === 0) return { ok: true };
+  const chosen = tables.filter((table) => tableIds.includes(table.id));
+  if (chosen.length === 0) return { ok: true };
+
+  const labels = [...chosen]
+    .sort((a, b) => a.label.localeCompare(b.label, "es", { numeric: true }))
+    .map((table) => table.label);
+
+  const combos = combinations.filter((combo) =>
+    sameTableSet(combo.table_ids, tableIds),
+  );
+  let min: number;
+  let max: number;
+  if (combos.length > 0) {
+    const fitting = combos.find(
+      (combo) => combo.min_pax <= pax && pax <= combo.max_pax,
+    );
+    const combo = fitting ?? combos[0];
+    min = combo.min_pax;
+    max = combo.max_pax;
+  } else if (chosen.length === 1) {
+    min = chosen[0].min_seats ?? 1;
+    max = chosen[0].seats ?? min;
+  } else {
+    // Varias mesas sin combinación guardada: se pueden reservar igual.
+    return { ok: true };
+  }
+  if (min > max) {
+    const swap = min;
+    min = max;
+    max = swap;
+  }
+  if (pax < min) {
+    return { ok: false, min, max, labels, reason: "more" };
+  }
+  if (pax > max) {
+    return { ok: false, min, max, labels, reason: "fewer" };
+  }
+  return { ok: true };
+}
 import { timesConflict } from "@/lib/time";
 
 export function suggestCombinations(params: {
@@ -30,7 +119,8 @@ export function suggestCombinations(params: {
     if (reservation.reservation_date !== date) continue;
     if (
       reservation.status === "cancelled" ||
-      reservation.status === "completed"
+      reservation.status === "completed" ||
+      reservation.status === "no_show"
     ) {
       continue;
     }

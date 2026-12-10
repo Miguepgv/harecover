@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { CalendarDays, LayoutGrid, List, Plus, Settings2 } from "lucide-react";
+import { CalendarDays, LayoutGrid, List, Settings, Settings2, X } from "lucide-react";
 import { FloorPlan } from "@/components/floor-plan";
 import { ReservationForm } from "@/components/reservation-form";
 import { ReservationList } from "@/components/reservation-list";
@@ -14,15 +14,11 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  Sheet,
-  SheetContent,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useRestaurantData } from "@/hooks/use-restaurant-data";
-import type { Reservation } from "@/lib/types";
+import { shiftForTime, type ServiceShift } from "@/lib/time";
+import type { Reservation, ReservationStatus } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 export function AppShell() {
   const {
@@ -38,19 +34,92 @@ export function AppShell() {
     refresh,
   } = useRestaurantData();
 
-  const [editMode, setEditMode] = useState(false);
-  const [newOpen, setNewOpen] = useState(false);
   const [editing, setEditing] = useState<Reservation | null>(null);
   const [combosOpen, setCombosOpen] = useState(false);
+  const [comboTables, setComboTables] = useState<string[]>([]);
   const [mainTab, setMainTab] = useState("plano");
+  const [chosenTableIds, setChosenTableIds] = useState<string[]>([]);
 
-  const arrivedCount = reservations.filter((r) => r.status === "arrived").length;
-  const confirmedCount = reservations.filter(
-    (r) => r.status === "confirmed",
-  ).length;
+  function toggleChosenTable(id: string) {
+    setChosenTableIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  }
+  const [shift, setShift] = useState<ServiceShift>("night");
+
+  function toggleComboTable(id: string) {
+    setComboTables((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  }
+
+  function closeCombos() {
+    setCombosOpen(false);
+    setComboTables([]);
+  }
+
+  const comboPick = combosOpen
+    ? { selectedIds: comboTables, onToggle: toggleComboTable }
+    : undefined;
+
+  const inShift = reservations.filter(
+    (reservation) => shiftForTime(reservation.reservation_time) === shift,
+  );
+  const coverRows: Array<{
+    status: ReservationStatus;
+    label: string;
+    detail: string;
+    tone: string;
+  }> = [
+    {
+      status: "confirmed",
+      label: "Reservados",
+      detail: "Por llegar",
+      tone: "bg-[var(--status-confirmed)]/80 text-[var(--status-confirmed-text)]",
+    },
+    {
+      status: "arrived",
+      label: "Han llegado",
+      detail: "En sala",
+      tone: "bg-[var(--status-arrived)]/80 text-[var(--status-arrived-text)]",
+    },
+    {
+      status: "completed",
+      label: "Se han ido",
+      detail: "Ya salieron",
+      tone: "bg-[var(--status-done)] text-[var(--status-done-text)]",
+    },
+    {
+      status: "cancelled",
+      label: "Canceladas",
+      detail: "Anuladas",
+      tone: "bg-[var(--status-cancelled)] text-[var(--status-cancelled-text)]",
+    },
+    {
+      status: "no_show",
+      label: "No show",
+      detail: "No vinieron",
+      tone: "bg-amber-100 text-amber-950",
+    },
+  ];
+  const covers = coverRows.map((row) => {
+    const rows = inShift.filter((reservation) => reservation.status === row.status);
+    return {
+      ...row,
+      count: rows.length,
+      pax: rows.reduce((sum, reservation) => sum + reservation.pax, 0),
+    };
+  });
+  const servicePax = covers
+    .filter((row) =>
+      row.status === "confirmed" ||
+      row.status === "arrived" ||
+      row.status === "completed",
+    )
+    .reduce((sum, row) => sum + row.pax, 0);
 
   return (
-    <div className="relative min-h-dvh overflow-hidden">
+    <div className="relative min-h-dvh overflow-x-hidden overflow-y-auto">
       <div className="pointer-events-none absolute inset-0 -z-10">
         <div className="absolute inset-0 bg-[var(--wash)]" />
         <div className="absolute -left-24 top-0 h-72 w-72 rounded-full bg-[var(--blob-a)] blur-3xl" />
@@ -90,6 +159,30 @@ export function AppShell() {
                 ))}
               </select>
             )}
+            <div className="flex overflow-hidden rounded-full border border-[var(--line)] bg-white text-sm">
+              <button
+                type="button"
+                aria-pressed={shift === "day"}
+                onClick={() => setShift("day")}
+                className={cn(
+                  "px-3 py-1.5",
+                  shift === "day" ? "bg-[var(--brand)] text-white" : "text-[var(--ink)]",
+                )}
+              >
+                Día
+              </button>
+              <button
+                type="button"
+                aria-pressed={shift === "night"}
+                onClick={() => setShift("night")}
+                className={cn(
+                  "px-3 py-1.5",
+                  shift === "night" ? "bg-[var(--brand)] text-white" : "text-[var(--ink)]",
+                )}
+              >
+                Noche
+              </button>
+            </div>
             <div className="flex items-center gap-2 rounded-full border border-[var(--line)] bg-white px-3 py-1.5">
               <CalendarDays className="size-4 text-[var(--brand)]" />
               <Input
@@ -99,14 +192,14 @@ export function AppShell() {
                 className="h-8 border-0 bg-transparent px-0 shadow-none focus-visible:ring-0"
               />
             </div>
-            <Button type="button" onClick={() => setNewOpen(true)} className="gap-1.5">
-              <Plus className="size-4" />
-              Nueva reserva
-            </Button>
             <Button
               type="button"
               variant="outline"
-              onClick={() => setCombosOpen(true)}
+              onClick={() => {
+                setCombosOpen(true);
+                setMainTab((tab) => (tab === "listado" ? "plano" : tab));
+              }}
+              aria-pressed={combosOpen}
               className="gap-1.5"
             >
               <Settings2 className="size-4" />
@@ -116,8 +209,8 @@ export function AppShell() {
         </div>
       </header>
 
-      <main className="mx-auto grid max-w-7xl gap-4 px-4 py-4 sm:px-6 lg:grid-cols-[1fr_300px]">
-        <section className="min-h-[70dvh] rounded-3xl border border-[var(--line)] bg-white/75 p-3 shadow-sm backdrop-blur sm:p-4">
+      <main className="mx-auto grid w-full min-w-0 max-w-7xl gap-4 px-4 py-4 sm:px-6 lg:grid-cols-[minmax(0,1fr)_300px]">
+        <section className="order-1 min-h-[70dvh] w-full min-w-0 max-w-full overflow-hidden rounded-3xl border border-[var(--line)] bg-white/75 p-3 shadow-sm backdrop-blur sm:p-4 lg:order-none lg:col-start-1 lg:row-start-1 lg:row-span-2">
           {loading && !floor ? (
             <div className="flex h-64 items-center justify-center text-sm text-muted-foreground">
               Cargando salón y reservas...
@@ -130,8 +223,8 @@ export function AppShell() {
               </Button>
             </div>
           ) : floor ? (
-            <Tabs value={mainTab} onValueChange={setMainTab} className="flex h-full min-h-0 flex-col">
-              <TabsList className="mb-3 grid w-full grid-cols-2 sm:w-auto sm:inline-grid">
+            <Tabs value={mainTab} onValueChange={setMainTab} className="flex h-full min-h-0 w-full min-w-0 flex-col">
+              <TabsList className="mb-3 grid w-full grid-cols-3 sm:w-auto sm:inline-grid">
                 <TabsTrigger value="plano" className="gap-1.5">
                   <LayoutGrid className="size-4" />
                   Plano
@@ -140,17 +233,38 @@ export function AppShell() {
                   <List className="size-4" />
                   Listado
                 </TabsTrigger>
+                <TabsTrigger value="config" className="gap-1.5">
+                  <Settings className="size-4" />
+                  Configuración
+                </TabsTrigger>
               </TabsList>
-              <TabsContent value="plano" className="mt-0 min-h-0 flex-1 data-[state=inactive]:hidden">
+              <TabsContent value="plano" className="mt-0 min-h-0 w-full min-w-0 flex-1 data-[state=inactive]:hidden">
                 <FloorPlan
                   rooms={floor.rooms}
                   tables={floor.tables}
-                  combinations={floor.combinations}
+                  fixtures={floor.fixtures}
                   reservations={reservations}
-                  editMode={editMode}
-                  onToggleEdit={() => setEditMode((v) => !v)}
+                  variant="day"
+                  date={date}
                   onRefresh={refresh}
                   venueId={venueId ?? floor.venue.id}
+                  comboPick={comboPick}
+                  highlightTableIds={chosenTableIds}
+                  onToggleReservationTable={toggleChosenTable}
+                  onModifyReservation={setEditing}
+                  shift={shift}
+                />
+              </TabsContent>
+              <TabsContent value="config" className="mt-0 min-h-0 w-full min-w-0 flex-1 data-[state=inactive]:hidden">
+                <FloorPlan
+                  rooms={floor.rooms}
+                  tables={floor.tables}
+                  fixtures={floor.fixtures}
+                  reservations={reservations}
+                  variant="config"
+                  onRefresh={refresh}
+                  venueId={venueId ?? floor.venue.id}
+                  comboPick={comboPick}
                 />
               </TabsContent>
               <TabsContent value="listado" className="mt-0 min-h-0 flex-1 data-[state=inactive]:hidden">
@@ -158,73 +272,68 @@ export function AppShell() {
                   reservations={reservations}
                   onRefresh={refresh}
                   onEdit={setEditing}
+                  shift={shift}
                 />
               </TabsContent>
             </Tabs>
           ) : null}
         </section>
 
-        <aside className="space-y-4">
-          <div className="rounded-3xl border border-[var(--line)] bg-white/80 p-4 shadow-sm backdrop-blur">
+          <div className="order-4 rounded-3xl border border-[var(--line)] bg-white/80 p-4 shadow-sm backdrop-blur lg:order-none lg:col-start-2 lg:row-start-1">
             <h2 className="font-[family-name:var(--font-display)] text-lg text-[var(--ink)]">
               Resumen del día
             </h2>
-            <div className="mt-3 grid grid-cols-2 gap-2">
-              <div className="rounded-2xl bg-[var(--status-confirmed)]/70 p-3">
-                <div className="text-2xl font-semibold text-[var(--status-confirmed-text)]">
-                  {confirmedCount}
+            <p className="text-xs text-muted-foreground">
+              {shift === "night" ? "Noche" : "Día"} · comensales
+            </p>
+            <div className="mt-3 space-y-1.5">
+              {covers.map((row) => (
+                <div
+                  key={row.status}
+                  className={cn(
+                    "flex items-center justify-between rounded-2xl px-3 py-2",
+                    row.tone,
+                  )}
+                >
+                  <div>
+                    <div className="text-sm font-medium">{row.label}</div>
+                    <div className="text-[11px] opacity-80">
+                      {row.detail} · {row.count}{" "}
+                      {row.count === 1 ? "reserva" : "reservas"}
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <div className="text-xl font-semibold leading-none">
+                      {row.pax}
+                    </div>
+                    <div className="text-[10px]">comensales</div>
+                  </div>
                 </div>
-                <div className="text-xs text-[var(--status-confirmed-text)]">
-                  Por llegar
-                </div>
-              </div>
-              <div className="rounded-2xl bg-[var(--status-arrived)]/70 p-3">
-                <div className="text-2xl font-semibold text-[var(--status-arrived-text)]">
-                  {arrivedCount}
-                </div>
-                <div className="text-xs text-[var(--status-arrived-text)]">
-                  En sala
-                </div>
-              </div>
+              ))}
             </div>
-            <p className="mt-3 text-sm text-muted-foreground">
-              Al marcar <strong>Ha llegado</strong>, la reserva cambia de color
-              en el listado y en el plano.
+            <p className="mt-3 text-sm text-[var(--ink)]">
+              <span className="text-lg font-semibold">{servicePax}</span>{" "}
+              comensales en este turno: por llegar, en sala y los que ya se han
+              ido.
             </p>
           </div>
 
-          <div className="hidden rounded-3xl border border-[var(--line)] bg-white/80 p-4 shadow-sm backdrop-blur lg:block">
-            <h2 className="mb-3 font-[family-name:var(--font-display)] text-lg">
-              Nueva reserva rápida
-            </h2>
-            {floor && (
-              <ReservationForm
-                date={date}
-                tables={floor.tables}
-                venueId={venueId ?? floor.venue.id}
-                onCreated={refresh}
-              />
-            )}
-          </div>
-        </aside>
-      </main>
-
-      <Dialog open={newOpen} onOpenChange={setNewOpen}>
-        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>Nueva reserva</DialogTitle>
-          </DialogHeader>
           {floor && (
             <ReservationForm
               date={date}
               tables={floor.tables}
+              combinations={floor.combinations}
               venueId={venueId ?? floor.venue.id}
               onCreated={refresh}
-              onClose={() => setNewOpen(false)}
+              selectedTableIds={chosenTableIds}
+              onSelectedTableIdsChange={setChosenTableIds}
+              reservations={reservations}
+              serviceShift={shift}
+              onTimeChange={(value) => setShift(shiftForTime(value))}
+              splitCards
             />
           )}
-        </DialogContent>
-      </Dialog>
+      </main>
 
       <Dialog open={!!editing} onOpenChange={(open) => !open && setEditing(null)}>
         <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
@@ -235,33 +344,45 @@ export function AppShell() {
             <ReservationForm
               date={date}
               tables={floor.tables}
+              combinations={floor.combinations}
               venueId={venueId ?? floor.venue.id}
               onCreated={refresh}
               initial={editing}
               onClose={() => setEditing(null)}
+              reservations={reservations}
             />
           )}
         </DialogContent>
       </Dialog>
 
-      <Sheet open={combosOpen} onOpenChange={setCombosOpen}>
-        <SheetContent className="w-full overflow-y-auto sm:max-w-lg">
-          <SheetHeader>
-            <SheetTitle>Configuración de combinaciones</SheetTitle>
-          </SheetHeader>
-          <div className="mt-4">
-            {floor && (
-              <CombinationsPanel
-                combinations={floor.combinations}
-                tables={floor.tables}
-                rooms={floor.rooms}
-                venueId={venueId ?? floor.venue.id}
-                onRefresh={refresh}
-              />
-            )}
+      {combosOpen && floor && (
+        <aside className="fixed inset-y-0 right-0 z-40 flex h-dvh w-[min(92vw,28rem)] flex-col overflow-y-auto overscroll-contain border-l border-[var(--line)] bg-white p-4 shadow-xl">
+          <div className="mb-4 flex items-start justify-between gap-3">
+            <h2 className="font-[family-name:var(--font-display)] text-lg text-[var(--ink)]">
+              Combinaciones
+            </h2>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              onClick={closeCombos}
+              aria-label="Cerrar combinaciones"
+            >
+              <X className="size-4" />
+            </Button>
           </div>
-        </SheetContent>
-      </Sheet>
+          <CombinationsPanel
+            combinations={floor.combinations}
+            tables={floor.tables}
+            rooms={floor.rooms}
+            venueId={venueId ?? floor.venue.id}
+            onRefresh={refresh}
+            selected={comboTables}
+            onToggle={toggleComboTable}
+            onClearSelection={() => setComboTables([])}
+          />
+        </aside>
+      )}
     </div>
   );
 }

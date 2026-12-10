@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -14,19 +14,25 @@ export function CombinationsPanel({
   rooms,
   venueId,
   onRefresh,
+  selected,
+  onToggle,
+  onClearSelection,
 }: {
   combinations: TableCombination[];
   tables: DiningTable[];
   rooms: Room[];
   venueId?: string;
   onRefresh: () => Promise<void>;
+  selected: string[];
+  onToggle: (tableId: string) => void;
+  onClearSelection: () => void;
 }) {
   const [name, setName] = useState("");
   const [minPax, setMinPax] = useState(2);
   const [maxPax, setMaxPax] = useState(4);
-  const [selected, setSelected] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
 
   const roomName = useMemo(
     () => new Map(rooms.map((r) => [r.id, r.name])),
@@ -50,30 +56,25 @@ export function CombinationsPanel({
     [tables, roomName],
   );
 
-  function toggle(id: string) {
-    setSelected((prev) => {
-      const next = prev.includes(id)
-        ? prev.filter((x) => x !== id)
-        : [...prev, id];
-      if (next.length > 0) {
-        const seats = tables
-          .filter((t) => next.includes(t.id))
-          .reduce((sum, t) => sum + t.seats, 0);
-        const labels = tables
-          .filter((t) => next.includes(t.id))
-          .map((t) => t.label)
-          .sort((a, b) => a.localeCompare(b, "es", { numeric: true }));
-        setName(labels.join("+"));
-        setMinPax(Math.max(1, Math.ceil(seats * 0.6)));
-        setMaxPax(seats);
-      }
-      return next;
-    });
-  }
+  useEffect(() => {
+    if (selected.length === 0) {
+      setName("");
+      return;
+    }
+    const labels = tables
+      .filter((table) => selected.includes(table.id))
+      .map((table) => table.label)
+      .sort((a, b) => a.localeCompare(b, "es", { numeric: true }));
+    setName(labels.join("+"));
+  }, [selected, tables]);
+
+  const savedCombinations = combinations.filter(
+    (combo) => combo.table_ids.length >= 2,
+  );
 
   async function create() {
-    if (selected.length === 0) {
-      setError("Elige al menos una mesa");
+    if (selected.length < 2) {
+      setError("Elige al menos dos mesas");
       return;
     }
     if (!name.trim()) {
@@ -84,8 +85,18 @@ export function CombinationsPanel({
       setError("El máximo de pax debe ser ≥ al mínimo");
       return;
     }
+    const wanted = [...selected].sort().join("\0");
+    const duplicate = savedCombinations.some(
+      (combo) => [...combo.table_ids].sort().join("\0") === wanted,
+    );
+    if (duplicate) {
+      setNote(null);
+      setError("Ya existe");
+      return;
+    }
     setBusy(true);
     setError(null);
+    setNote(null);
     try {
       const res = await fetch("/api/combinations", {
         method: "POST",
@@ -99,12 +110,14 @@ export function CombinationsPanel({
         }),
       });
       if (!res.ok) {
-        throw new Error("No se pudo guardar");
+        const body = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          message?: string;
+        };
+        throw new Error(body.message || body.error || "No se pudo guardar");
       }
-      setName("");
-      setSelected([]);
-      setMinPax(2);
-      setMaxPax(4);
+      setNote(`Añadida ${name.trim()}`);
+      onClearSelection();
       await onRefresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Error al guardar");
@@ -126,10 +139,8 @@ export function CombinationsPanel({
   return (
     <div className="grid gap-5">
       <p className="text-sm text-muted-foreground">
-        Las combinaciones se guardan en Supabase (tablas{" "}
-        <code className="text-xs">table_combinations</code> y{" "}
-        <code className="text-xs">table_combination_members</code>) y permanecen
-        para siempre hasta que las borres.
+        Pon el mínimo y el máximo. Marca dos mesas en el plano, o aquí abajo, y
+        pulsa Más. Los números se quedan: marca otras dos y vuelve a pulsar Más.
       </p>
 
       <div className="grid gap-3 rounded-xl border border-[var(--line)] bg-white p-4">
@@ -149,7 +160,7 @@ export function CombinationsPanel({
                   <button
                     key={table.id}
                     type="button"
-                    onClick={() => toggle(table.id)}
+                    onClick={() => onToggle(table.id)}
                     className={cn(
                       "rounded-full border px-3 py-1.5 text-sm transition",
                       active
@@ -159,8 +170,7 @@ export function CombinationsPanel({
                   >
                     {table.label}
                     <span className="ml-1 opacity-70">
-                      · {roomName.get(table.room_id) ?? "Salón"} · {table.seats}{" "}
-                      pax
+                      · {roomName.get(table.room_id) ?? "Salón"}
                     </span>
                   </button>
                 );
@@ -179,8 +189,9 @@ export function CombinationsPanel({
             />
           </div>
           <div className="grid gap-1.5">
-            <Label>Mín. pax</Label>
+            <Label htmlFor="combo-min">Mín. comensales</Label>
             <Input
+              id="combo-min"
               type="number"
               min={1}
               value={minPax}
@@ -188,8 +199,9 @@ export function CombinationsPanel({
             />
           </div>
           <div className="grid gap-1.5">
-            <Label>Máx. pax</Label>
+            <Label htmlFor="combo-max">Máx. comensales</Label>
             <Input
+              id="combo-max"
               type="number"
               min={1}
               value={maxPax}
@@ -200,11 +212,11 @@ export function CombinationsPanel({
             <Button
               type="button"
               onClick={() => void create()}
-              disabled={busy || selected.length === 0}
+              disabled={busy || selected.length < 2}
               className="w-full gap-1.5"
             >
               <Plus className="size-4" />
-              Añadir
+              Más
             </Button>
           </div>
         </div>
@@ -214,18 +226,21 @@ export function CombinationsPanel({
             {error}
           </p>
         )}
+        {note && !error && (
+          <p className="text-sm font-medium text-[var(--ink)]">{note}</p>
+        )}
       </div>
 
       <div className="space-y-2">
         <h3 className="font-medium text-[var(--ink)]">
-          Combinaciones guardadas ({combinations.length})
+          Combinaciones guardadas ({savedCombinations.length})
         </h3>
-        {combinations.length === 0 ? (
+        {savedCombinations.length === 0 ? (
           <p className="rounded-xl border border-dashed border-[var(--line)] px-3 py-6 text-center text-sm text-muted-foreground">
-            Todavía no hay combinaciones.
+            Todavía no hay combinaciones. Hacen falta al menos dos mesas.
           </p>
         ) : (
-          combinations.map((combo) => (
+          savedCombinations.map((combo) => (
             <div
               key={combo.id}
               className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--line)] bg-white px-3 py-2.5"

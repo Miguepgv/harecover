@@ -3,13 +3,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Link2,
+  ListChecks,
+  Minus,
   Move,
   Plus,
+  RotateCw,
+  Square,
   Trash2,
+  Type,
   Unlink,
-  Pencil,
-  Check,
 } from "lucide-react";
+import { ReservationActions } from "@/components/reservation-actions";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -22,23 +26,53 @@ import {
 } from "@/components/ui/select";
 import type {
   DiningTable,
+  FloorFixture,
+  FloorFixtureKind,
   Reservation,
+  ReservationStatus,
   Room,
-  TableCombination,
   TableHeightPreset,
   TableShape,
   TableSizePreset,
 } from "@/lib/types";
-import { statusTone } from "@/lib/status";
-import { withPresetDimensions } from "@/lib/table-presets";
+import { STATUS_LABEL, statusTone } from "@/lib/status";
+import { formatTimeDisplay, shiftForTime, type ServiceShift } from "@/lib/time";
+import { dimensionsForPreset, withPresetDimensions } from "@/lib/table-presets";
 import { cn } from "@/lib/utils";
+
+const SEAT_OPTIONS = Array.from({ length: 20 }, (_, index) => String(index + 1));
+
+function numbersForQuery(query: string) {
+  if (!query) {
+    return Array.from({ length: 99 }, (_, index) => String(index + 1));
+  }
+  const century = Number(query[0]);
+  if (!century) return [];
+  const block = Array.from({ length: 100 }, (_, index) =>
+    String(century * 100 + index),
+  );
+  if (query.length === 1) return block;
+  return block.filter((number) => number.startsWith(query));
+}
+
+function seatChoices(current: number | null) {
+  if (current == null) return SEAT_OPTIONS;
+  const value = String(current);
+  return SEAT_OPTIONS.includes(value) ? SEAT_OPTIONS : [value, ...SEAT_OPTIONS];
+}
 
 function patchTablePresets(
   table: DiningTable,
   patch: Partial<
     Pick<
       DiningTable,
-      "size_preset" | "height_preset" | "shape" | "min_seats" | "seats" | "label"
+      | "size_preset"
+      | "height_preset"
+      | "shape"
+      | "orientation"
+      | "min_seats"
+      | "seats"
+      | "label"
     >
   >,
 ): DiningTable {
@@ -46,6 +80,7 @@ function patchTablePresets(
     size_preset: patch.size_preset ?? table.size_preset,
     height_preset: patch.height_preset ?? table.height_preset,
     shape: patch.shape ?? table.shape,
+    orientation: patch.orientation ?? table.orientation,
     min_seats: patch.min_seats ?? table.min_seats,
     seats: patch.seats ?? table.seats,
   });
@@ -64,48 +99,178 @@ type DragState = {
   originY: number;
 };
 
+function formatDay(iso?: string) {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return "este día";
+  const [, month, day] = iso.split("-");
+  return `${Number(day)}/${Number(month)}`;
+}
+
+function rotateJoinedPlacement(
+  members: DiningTable[],
+  room: { width: number; height: number },
+) {
+  const minX = Math.min(...members.map((table) => table.x));
+  const minY = Math.min(...members.map((table) => table.y));
+  const maxX = Math.max(...members.map((table) => table.x + table.width));
+  const maxY = Math.max(...members.map((table) => table.y + table.height));
+  const centerX = (minX + maxX) / 2;
+  const centerY = (minY + maxY) / 2;
+  const next = members.map((table) => {
+    const orientation =
+      table.shape === "rect"
+        ? table.orientation === "vertical"
+          ? "horizontal"
+          : "vertical"
+        : table.orientation;
+    const dims = dimensionsForPreset(table.size_preset, table.shape, orientation);
+    const tableCenterX = table.x + table.width / 2;
+    const tableCenterY = table.y + table.height / 2;
+    const nextCenterX = centerX + (tableCenterY - centerY);
+    const nextCenterY = centerY - (tableCenterX - centerX);
+    return {
+      id: table.id,
+      x: nextCenterX - dims.width / 2,
+      y: nextCenterY - dims.height / 2,
+      width: dims.width,
+      height: dims.height,
+      orientation: table.shape === "rect" ? orientation : null,
+    };
+  });
+  const boxMinX = Math.min(...next.map((table) => table.x));
+  const boxMinY = Math.min(...next.map((table) => table.y));
+  const boxMaxX = Math.max(...next.map((table) => table.x + table.width));
+  const boxMaxY = Math.max(...next.map((table) => table.y + table.height));
+  let shiftX = 0;
+  let shiftY = 0;
+  if (boxMinX < 0) shiftX = -boxMinX;
+  else if (boxMaxX > room.width) shiftX = room.width - boxMaxX;
+  if (boxMinY < 0) shiftY = -boxMinY;
+  else if (boxMaxY > room.height) shiftY = room.height - boxMaxY;
+  return next.map((table) => ({
+    ...table,
+    x: Math.round((table.x + shiftX) * 10) / 10,
+    y: Math.round((table.y + shiftY) * 10) / 10,
+  }));
+}
+
 export function FloorPlan({
   rooms,
   tables,
-  combinations,
+  fixtures,
   reservations,
-  editMode,
-  onToggleEdit,
+  variant,
+  date,
   onRefresh,
   venueId,
+  comboPick,
+  highlightTableIds,
+  onToggleReservationTable,
+  onModifyReservation,
+  shift,
 }: {
   rooms: Room[];
   tables: DiningTable[];
-  combinations: TableCombination[];
+  fixtures: FloorFixture[];
   reservations: Reservation[];
-  editMode: boolean;
-  onToggleEdit: () => void;
+  variant: "day" | "config";
+  date?: string;
   onRefresh: () => Promise<void>;
   venueId?: string;
+  comboPick?: {
+    selectedIds: string[];
+    onToggle: (tableId: string) => void;
+  };
+  highlightTableIds?: string[];
+  onToggleReservationTable?: (tableId: string) => void;
+  onModifyReservation?: (reservation: Reservation) => void;
+  shift?: ServiceShift;
 }) {
   const [activeRoomId, setActiveRoomId] = useState(rooms[0]?.id ?? "");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [multiSelect, setMultiSelect] = useState(false);
+  const [layoutMode, setLayoutMode] = useState(false);
   const [drag, setDrag] = useState<DragState | null>(null);
   const [localTables, setLocalTables] = useState(tables);
+  const [localFixtures, setLocalFixtures] = useState(fixtures);
   const [busy, setBusy] = useState(false);
   const [newRoomName, setNewRoomName] = useState("");
   const [editingTableId, setEditingTableId] = useState<string | null>(null);
+  const [actionTableId, setActionTableId] = useState<string | null>(null);
+  const [actionBusy, setActionBusy] = useState(false);
+  const [moving, setMoving] = useState<Reservation | null>(null);
+  const [moveTableIds, setMoveTableIds] = useState<string[]>([]);
+  const [moveError, setMoveError] = useState<string | null>(null);
+  const [selectedFixtureId, setSelectedFixtureId] = useState<string | null>(null);
+  const [tableError, setTableError] = useState<string | null>(null);
+  const [numberQuery, setNumberQuery] = useState("");
   const canvasRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<DragState | null>(null);
   /** Positions we just saved; win over stale floor refreshes until server catches up. */
   const pendingPosRef = useRef(new Map<string, { x: number; y: number }>());
+  const saveGeneration = useRef(0);
+  const pendingFixtureRef = useRef(new Map<string, { x: number; y: number }>());
 
   dragRef.current = drag;
 
+  const editMode = variant === "config";
   const roomId = rooms.some((r) => r.id === activeRoomId)
     ? activeRoomId
     : rooms[0]?.id;
 
   const room = rooms.find((r) => r.id === roomId);
-  const roomTables = useMemo(
-    () => localTables.filter((t) => t.room_id === roomId),
-    [localTables, roomId],
+  const placedTables = useMemo(
+    () =>
+      localTables.map((table) => {
+        if (variant !== "day") return table;
+        const orientation = table.daily_orientation ?? table.orientation;
+        const dims = table.daily_orientation
+          ? dimensionsForPreset(table.size_preset, table.shape, orientation)
+          : { width: table.width, height: table.height };
+        return {
+          ...table,
+          x: table.daily_x == null ? table.x : Number(table.daily_x),
+          y: table.daily_y == null ? table.y : Number(table.daily_y),
+          width: dims.width,
+          height: dims.height,
+          orientation,
+        };
+      }),
+    [localTables, variant],
   );
+  const roomTables = useMemo(
+    () => placedTables.filter((t) => t.room_id === roomId),
+    [placedTables, roomId],
+  );
+  const roomFixtures = useMemo(
+    () => localFixtures.filter((fixture) => fixture.room_id === roomId),
+    [localFixtures, roomId],
+  );
+  const joinedGroups = useMemo(() => {
+    if (!room || variant !== "day") return [];
+    const byGroup = new Map<string, DiningTable[]>();
+    for (const table of roomTables) {
+      if (!table.daily_group_id) continue;
+      const list = byGroup.get(table.daily_group_id) ?? [];
+      list.push(table);
+      byGroup.set(table.daily_group_id, list);
+    }
+    const pad = 8;
+    return [...byGroup.entries()]
+      .filter(([, members]) => members.length >= 2)
+      .map(([id, members]) => {
+        const minX = Math.min(...members.map((table) => table.x)) - pad;
+        const minY = Math.min(...members.map((table) => table.y)) - pad;
+        const maxX = Math.max(...members.map((table) => table.x + table.width)) + pad;
+        const maxY = Math.max(...members.map((table) => table.y + table.height)) + pad;
+        return {
+          id,
+          left: `${(minX / room.width) * 100}%`,
+          top: `${(minY / room.height) * 100}%`,
+          width: `${((maxX - minX) / room.width) * 100}%`,
+          height: `${((maxY - minY) / room.height) * 100}%`,
+        };
+      });
+  }, [room, roomTables, variant]);
 
   useEffect(() => {
     // Do not depend on `drag`: clearing drag must not re-apply old props.
@@ -128,32 +293,65 @@ export function FloorPlan({
     );
   }, [tables]);
 
+  useEffect(() => {
+    setLocalFixtures(
+      fixtures.map((fixture) => {
+        const pending = pendingFixtureRef.current.get(fixture.id);
+        if (!pending) return fixture;
+        if (
+          Math.abs(Number(fixture.x) - pending.x) < 0.5 &&
+          Math.abs(Number(fixture.y) - pending.y) < 0.5
+        ) {
+          pendingFixtureRef.current.delete(fixture.id);
+          return fixture;
+        }
+        return { ...fixture, x: pending.x, y: pending.y };
+      }),
+    );
+  }, [fixtures]);
+
   const tableStatus = useMemo(() => {
     const map = new Map<string, Reservation>();
+    const bookings = new Map<string, Reservation[]>();
+    const counts = new Map<string, number>();
     for (const reservation of reservations) {
       if (
         reservation.status === "cancelled" ||
-        reservation.status === "completed"
+        reservation.status === "completed" ||
+        reservation.status === "no_show"
       ) {
         continue;
       }
+      if (shift && shiftForTime(reservation.reservation_time) !== shift) continue;
       for (const tableId of reservation.table_ids) {
+        counts.set(tableId, (counts.get(tableId) ?? 0) + 1);
+        const list = bookings.get(tableId) ?? [];
+        list.push(reservation);
+        bookings.set(tableId, list);
         const current = map.get(tableId);
         if (!current || reservation.status === "arrived") {
           map.set(tableId, reservation);
         }
       }
     }
-    return map;
-  }, [reservations]);
+    return { map, bookings, counts };
+  }, [reservations, shift]);
 
-  const selectedCombinations = useMemo(() => {
-    if (selectedIds.length === 0) return [];
-    return combinations.filter((c) =>
-      selectedIds.every((id) => c.table_ids.includes(id)) &&
-      c.table_ids.length === selectedIds.length,
-    );
-  }, [combinations, selectedIds]);
+  const unassigned = useMemo(() => {
+    if (variant !== "day") return [];
+    return reservations.filter((reservation) => {
+      if (reservation.table_ids.length > 0) return false;
+      if (
+        reservation.status === "cancelled" ||
+        reservation.status === "completed" ||
+        reservation.status === "no_show"
+      ) {
+        return false;
+      }
+      if (shift && shiftForTime(reservation.reservation_time) !== shift) return false;
+      return true;
+    });
+  }, [reservations, shift, variant]);
 
   async function persistPosition(tableId: string, x: number, y: number) {
     const res = await fetch(`/api/tables/${tableId}`, {
@@ -167,28 +365,151 @@ export function FloorPlan({
     return (await res.json()) as DiningTable;
   }
 
+  function chooseTable(tableId: string) {
+    setSelectedIds((prev) => {
+      if (multiSelect) {
+        return prev.includes(tableId)
+          ? prev.filter((id) => id !== tableId)
+          : [...prev, tableId];
+      }
+      return prev.length === 1 && prev[0] === tableId ? [] : [tableId];
+    });
+  }
+
+  function toggleMultiSelect() {
+    setMultiSelect((on) => {
+      if (on) {
+        setSelectedIds((prev) => (prev.length > 1 ? prev.slice(-1) : prev));
+      }
+      return !on;
+    });
+  }
+
   function onPointerDown(
     event: React.PointerEvent,
     table: DiningTable,
   ) {
+    if (comboPick) return;
+
     if (!editMode) {
-      setSelectedIds([table.id]);
-      setEditingTableId(table.id);
+      setEditingTableId(null);
+      setSelectedFixtureId(null);
+      if (
+        layoutMode &&
+        table.daily_group_id &&
+        !comboPick &&
+        !moving &&
+        room
+      ) {
+        const groupId = table.daily_group_id;
+        const members = roomTables.filter(
+          (item) => item.daily_group_id === groupId,
+        );
+        if (members.length < 2) return;
+        event.preventDefault();
+        event.currentTarget.setPointerCapture(event.pointerId);
+        setActionTableId(null);
+        setSelectedIds(members.map((item) => item.id));
+        const origins = new Map(
+          members.map((item) => [
+            item.id,
+            { x: item.x, y: item.y, width: item.width, height: item.height },
+          ]),
+        );
+        const minX = Math.min(...[...origins.values()].map((item) => item.x));
+        const minY = Math.min(...[...origins.values()].map((item) => item.y));
+        const maxX = Math.max(
+          ...[...origins.values()].map((item) => item.x + item.width),
+        );
+        const maxY = Math.max(
+          ...[...origins.values()].map((item) => item.y + item.height),
+        );
+        const roomWidth = Number(room.width);
+        const roomHeight = Number(room.height);
+        const pointerId = event.pointerId;
+        const target = event.currentTarget;
+        const startX = event.clientX;
+        const startY = event.clientY;
+        let moved = false;
+        let shiftX = 0;
+        let shiftY = 0;
+        const dragMark: DragState = {
+          tableId: table.id,
+          startX,
+          startY,
+          originX: table.x,
+          originY: table.y,
+        };
+
+        const onMove = (e: PointerEvent) => {
+          if (e.pointerId !== pointerId) return;
+          const distance = Math.hypot(e.clientX - startX, e.clientY - startY);
+          if (!moved && distance < 5) return;
+          if (!moved) {
+            moved = true;
+            dragRef.current = dragMark;
+            setDrag(dragMark);
+          }
+          const scale = (canvasRef.current?.clientWidth ?? roomWidth) / roomWidth;
+          const rawX = (e.clientX - startX) / scale;
+          const rawY = (e.clientY - startY) / scale;
+          shiftX = Math.max(-minX, Math.min(roomWidth - maxX, rawX));
+          shiftY = Math.max(-minY, Math.min(roomHeight - maxY, rawY));
+          setLocalTables((prev) =>
+            prev.map((item) => {
+              const origin = origins.get(item.id);
+              if (!origin) return item;
+              return {
+                ...item,
+                daily_x: Math.round((origin.x + shiftX) * 10) / 10,
+                daily_y: Math.round((origin.y + shiftY) * 10) / 10,
+              };
+            }),
+          );
+        };
+
+        const finish = (e: PointerEvent) => {
+          if (e.pointerId !== pointerId) return;
+          window.removeEventListener("pointermove", onMove);
+          window.removeEventListener("pointerup", finish);
+          window.removeEventListener("pointercancel", finish);
+          try {
+            target.releasePointerCapture(pointerId);
+          } catch {
+            /* already released */
+          }
+          dragRef.current = null;
+          setDrag(null);
+          if (!moved) return;
+          const placed = members.map((item) => {
+            const origin = origins.get(item.id)!;
+            return {
+              id: item.id,
+              x: Math.round((origin.x + shiftX) * 10) / 10,
+              y: Math.round((origin.y + shiftY) * 10) / 10,
+              orientation:
+                item.shape === "rect" ? (item.daily_orientation ?? null) : null,
+            };
+          });
+          void saveDailyPlaces(groupId, placed);
+        };
+
+        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointerup", finish);
+        window.addEventListener("pointercancel", finish);
+        return;
+      }
+      if (moving) return;
+      if (tableStatus.map.get(table.id)) return;
+      if (!multiSelect && onToggleReservationTable) return;
+      chooseTable(table.id);
       return;
     }
 
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
 
-    setSelectedIds((prev) => {
-      if (event.shiftKey || event.metaKey || event.ctrlKey) {
-        return prev.includes(table.id)
-          ? prev.filter((id) => id !== table.id)
-          : [...prev, table.id];
-      }
-      return [table.id];
-    });
-    setEditingTableId(table.id);
+    setSelectedFixtureId(null);
 
     const start: DragState = {
       tableId: table.id,
@@ -197,9 +518,8 @@ export function FloorPlan({
       originX: table.x,
       originY: table.y,
     };
-    dragRef.current = start;
-    setDrag(start);
 
+    let moved = false;
     let latestX = table.x;
     let latestY = table.y;
     const roomWidth = room?.width ?? 900;
@@ -209,15 +529,33 @@ export function FloorPlan({
 
     const onMove = (e: PointerEvent) => {
       if (e.pointerId !== pointerId) return;
+      const distance = Math.hypot(
+        e.clientX - start.startX,
+        e.clientY - start.startY,
+      );
+      if (!moved && distance < 5) return;
+      if (!moved) {
+        moved = true;
+        dragRef.current = start;
+        setDrag(start);
+        setSelectedIds([table.id]);
+        setEditingTableId(table.id);
+      }
       const scale =
         (canvasRef.current?.clientWidth ?? roomWidth) / roomWidth;
       latestX = Math.max(
         0,
-        Math.min(roomWidth - 40, start.originX + (e.clientX - start.startX) / scale),
+        Math.min(
+          roomWidth - table.width,
+          start.originX + (e.clientX - start.startX) / scale,
+        ),
       );
       latestY = Math.max(
         0,
-        Math.min(roomHeight - 40, start.originY + (e.clientY - start.startY) / scale),
+        Math.min(
+          roomHeight - table.height,
+          start.originY + (e.clientY - start.startY) / scale,
+        ),
       );
       setLocalTables((prev) =>
         prev.map((t) =>
@@ -235,6 +573,12 @@ export function FloorPlan({
         target.releasePointerCapture(pointerId);
       } catch {
         /* already released */
+      }
+
+      if (!moved) {
+        chooseTable(table.id);
+        setEditingTableId(table.id);
+        return;
       }
 
       const x = latestX;
@@ -275,6 +619,52 @@ export function FloorPlan({
     window.addEventListener("pointercancel", finish);
   }
 
+  const roomLimit = useMemo(() => {
+    const pad = 24;
+    let width = 480;
+    let height = 360;
+    for (const table of roomTables) {
+      width = Math.max(width, table.x + table.width + pad);
+      height = Math.max(height, table.y + table.height + pad);
+    }
+    for (const fixture of roomFixtures) {
+      width = Math.max(width, fixture.x + fixture.width + pad);
+      height = Math.max(height, fixture.y + fixture.height + pad);
+    }
+    return { width: Math.ceil(width), height: Math.ceil(height) };
+  }, [roomTables, roomFixtures]);
+
+  async function resizeRoom(axis: "width" | "height", delta: number) {
+    if (!room) return;
+    const currentWidth = Number(room.width);
+    const currentHeight = Number(room.height);
+    const width =
+      axis === "width"
+        ? Math.min(2400, Math.max(roomLimit.width, currentWidth + delta))
+        : currentWidth;
+    const height =
+      axis === "height"
+        ? Math.min(1800, Math.max(roomLimit.height, currentHeight + delta))
+        : currentHeight;
+    if (width === currentWidth && height === currentHeight) return;
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/rooms/${room.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ width, height }),
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        window.alert(body.error || "No se pudo cambiar el tamaño del plano");
+        return;
+      }
+      await onRefresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function addTable() {
     if (!roomId) return;
     setBusy(true);
@@ -293,6 +683,172 @@ export function FloorPlan({
           seats: 4,
         }),
       });
+      await onRefresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function addFixture(kind: FloorFixtureKind) {
+    if (!roomId) return;
+    setBusy(true);
+    try {
+      const offset = roomFixtures.length * 24;
+      const res = await fetch("/api/fixtures", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          room_id: roomId,
+          kind,
+          x: 72 + offset,
+          y: kind === "label" ? 200 + offset : 72 + (kind === "column" ? 36 : 0),
+        }),
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        window.alert(body.error || "No se pudo crear la pieza");
+        return;
+      }
+      const created = (await res.json()) as FloorFixture;
+      setSelectedFixtureId(created.id);
+      setEditingTableId(null);
+      setSelectedIds([]);
+      await onRefresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function onFixturePointerDown(
+    event: React.PointerEvent,
+    fixture: FloorFixture,
+  ) {
+    if (!editMode) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    setSelectedFixtureId(fixture.id);
+    setEditingTableId(null);
+    setSelectedIds([]);
+
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const originX = fixture.x;
+    const originY = fixture.y;
+    const roomWidth = room?.width ?? 900;
+    const roomHeight = room?.height ?? 640;
+    const pointerId = event.pointerId;
+    const target = event.currentTarget;
+    let latestX = originX;
+    let latestY = originY;
+
+    const onMove = (e: PointerEvent) => {
+      if (e.pointerId !== pointerId) return;
+      const scale = (canvasRef.current?.clientWidth ?? roomWidth) / roomWidth;
+      latestX = Math.max(
+        0,
+        Math.min(
+          roomWidth - fixture.width,
+          originX + (e.clientX - startX) / scale,
+        ),
+      );
+      latestY = Math.max(
+        0,
+        Math.min(
+          roomHeight - fixture.height,
+          originY + (e.clientY - startY) / scale,
+        ),
+      );
+      setLocalFixtures((prev) =>
+        prev.map((item) =>
+          item.id === fixture.id ? { ...item, x: latestX, y: latestY } : item,
+        ),
+      );
+    };
+
+    const finish = (e: PointerEvent) => {
+      if (e.pointerId !== pointerId) return;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+      try {
+        target.releasePointerCapture(pointerId);
+      } catch {
+        /* already released */
+      }
+      pendingFixtureRef.current.set(fixture.id, { x: latestX, y: latestY });
+      void (async () => {
+        try {
+          const res = await fetch(`/api/fixtures/${fixture.id}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ x: latestX, y: latestY }),
+          });
+          if (!res.ok) throw new Error("No se pudo guardar la pieza");
+          const saved = (await res.json()) as FloorFixture;
+          pendingFixtureRef.current.set(fixture.id, {
+            x: Number(saved.x),
+            y: Number(saved.y),
+          });
+          setLocalFixtures((prev) =>
+            prev.map((item) =>
+              item.id === fixture.id
+                ? { ...item, x: Number(saved.x), y: Number(saved.y) }
+                : item,
+            ),
+          );
+        } catch (err) {
+          console.error(err);
+          pendingFixtureRef.current.delete(fixture.id);
+          await onRefresh();
+        }
+      })();
+    };
+
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+  }
+
+  async function rotateFixture(fixture: FloorFixture) {
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/fixtures/${fixture.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          width: fixture.height,
+          height: fixture.width,
+        }),
+      });
+      if (!res.ok) return;
+      const saved = (await res.json()) as FloorFixture;
+      setLocalFixtures((prev) =>
+        prev.map((item) => (item.id === fixture.id ? saved : item)),
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveFixtureText(fixture: FloorFixture, text: string) {
+    const res = await fetch(`/api/fixtures/${fixture.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text }),
+    });
+    if (!res.ok) return;
+    const saved = (await res.json()) as FloorFixture;
+    setLocalFixtures((prev) =>
+      prev.map((item) => (item.id === fixture.id ? { ...item, text: saved.text } : item)),
+    );
+  }
+
+  async function deleteFixture(fixture: FloorFixture) {
+    setBusy(true);
+    try {
+      await fetch(`/api/fixtures/${fixture.id}`, { method: "DELETE" });
+      setSelectedFixtureId(null);
       await onRefresh();
     } finally {
       setBusy(false);
@@ -348,33 +904,116 @@ export function FloorPlan({
     await removeRoom(roomId, room.name);
   }
 
-  async function joinSelected() {
-    if (selectedIds.length < 2) return;
+  async function saveDailyPlaces(
+    groupId: string,
+    tables: Array<{
+      id: string;
+      x: number;
+      y: number;
+      orientation: DiningTable["orientation"] | null;
+    }>,
+  ) {
+    if (!date) return;
     setBusy(true);
     try {
-      await fetch("/api/combinations", {
+      const res = await fetch("/api/daily-layout", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          action: "join",
-          table_ids: selectedIds,
+          action: "place",
+          date,
+          group_id: groupId,
+          tables,
           venue_id: venueId,
         }),
       });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        window.alert(body.error || "No se pudo mover el grupo");
+      }
       await onRefresh();
     } finally {
       setBusy(false);
     }
   }
 
-  async function splitSelectedCombination() {
-    if (selectedCombinations.length === 0) return;
+  async function rotateSelectedGroup() {
+    if (!room || !date) return;
+    const seed = roomTables.find(
+      (table) => selectedIds.includes(table.id) && table.daily_group_id,
+    );
+    if (!seed?.daily_group_id) return;
+    const members = roomTables.filter(
+      (table) => table.daily_group_id === seed.daily_group_id,
+    );
+    if (members.length < 2) return;
+    const placed = rotateJoinedPlacement(members, {
+      width: Number(room.width),
+      height: Number(room.height),
+    });
+    setLocalTables((prev) =>
+      prev.map((table) => {
+        const next = placed.find((item) => item.id === table.id);
+        if (!next) return table;
+        return {
+          ...table,
+          daily_x: next.x,
+          daily_y: next.y,
+          daily_orientation: next.orientation ?? table.daily_orientation ?? null,
+        };
+      }),
+    );
+    await saveDailyPlaces(seed.daily_group_id, placed);
+  }
+
+  async function joinSelectedForDay() {
+    if (!date || selectedIds.length < 2) return;
     setBusy(true);
     try {
-      for (const combo of selectedCombinations) {
-        if (combo.table_ids.length < 2) continue;
-        await fetch(`/api/combinations/${combo.id}`, { method: "DELETE" });
+      const res = await fetch("/api/daily-layout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "join",
+          date,
+          table_ids: selectedIds,
+          venue_id: venueId,
+        }),
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        window.alert(body.error || "No se pudieron juntar las mesas");
+        return;
       }
+      setLayoutMode(true);
+      setMoving(null);
+      setActionTableId(null);
+      await onRefresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function splitSelectedForDay() {
+    if (!date || selectedIds.length === 0) return;
+    setBusy(true);
+    try {
+      const res = await fetch("/api/daily-layout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "split",
+          date,
+          table_ids: selectedIds,
+          venue_id: venueId,
+        }),
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        window.alert(body.error || "No se pudieron separar las mesas");
+        return;
+      }
+      setSelectedIds([]);
       await onRefresh();
     } finally {
       setBusy(false);
@@ -395,34 +1034,183 @@ export function FloorPlan({
     }
   }
 
-  async function saveTableEdits(table: DiningTable) {
-    setBusy(true);
-    try {
-      await fetch(`/api/tables/${table.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          label: table.label,
-          seats: table.seats,
-          min_seats: table.min_seats,
-          shape: table.shape,
-          size_preset: table.size_preset,
-          height_preset: table.height_preset,
-        }),
+  async function applyTablePatch(
+    patch: Partial<
+      Pick<
+        DiningTable,
+        | "size_preset"
+        | "height_preset"
+        | "shape"
+        | "min_seats"
+        | "seats"
+        | "label"
+      >
+    > & { orientation?: DiningTable["orientation"] | "toggle" },
+  ) {
+    const ids = new Set(selectedIds);
+    if (patch.label) {
+      const taken = localTables.some(
+        (table) => !ids.has(table.id) && table.label === patch.label,
+      );
+      if (taken) {
+        const message = `El número ${patch.label} ya lo tiene otra mesa. Elige otro.`;
+        setTableError(message);
+        window.alert(message);
+        return;
+      }
+    }
+
+    const generation = ++saveGeneration.current;
+    const nextTables = localTables.map((table) => {
+      if (!ids.has(table.id)) return table;
+      if (patch.orientation === "toggle" && table.shape !== "rect") return table;
+      const nextPatch = { ...patch };
+      if (patch.orientation === "toggle") {
+        nextPatch.orientation =
+          table.orientation === "vertical" ? "horizontal" : "vertical";
+      }
+      const maxSeats = nextPatch.seats ?? table.seats;
+      if (nextPatch.min_seats != null && nextPatch.min_seats > maxSeats) {
+        nextPatch.seats = nextPatch.min_seats;
+      }
+      const updated = patchTablePresets(table, {
+        ...nextPatch,
+        orientation:
+          nextPatch.orientation === "toggle" ? table.orientation : nextPatch.orientation,
       });
-      setEditingTableId(null);
+      if (updated.orientation === table.orientation) return updated;
+      return {
+        ...updated,
+        x: Math.max(0, table.x + (table.width - updated.width) / 2),
+        y: Math.max(0, table.y + (table.height - updated.height) / 2),
+      };
+    });
+    const changed = nextTables.filter((table) => ids.has(table.id));
+    setTableError(null);
+    setLocalTables(nextTables);
+
+    try {
+      await Promise.all(
+        changed.map(async (table) => {
+          const res = await fetch(`/api/tables/${table.id}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              label: table.label,
+              seats: table.seats,
+              min_seats: table.min_seats,
+              shape: table.shape,
+              size_preset: table.size_preset,
+              height_preset: table.height_preset,
+              orientation: table.orientation,
+              x: table.x,
+              y: table.y,
+            }),
+          });
+          const body = (await res.json().catch(() => ({}))) as { error?: string };
+          if (!res.ok) {
+            throw new Error(body.error || "No se pudo guardar la mesa");
+          }
+        }),
+      );
+      if (generation === saveGeneration.current) {
+        await onRefresh();
+      }
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : "No se pudo guardar la mesa";
+      setTableError(message);
+      window.alert(message);
       await onRefresh();
-    } finally {
-      setBusy(false);
     }
   }
 
-  const selectedTable =
-    localTables.find((t) => t.id === editingTableId) ??
-    roomTables.find((t) => t.id === editingTableId);
+  const selectedTables = localTables.filter(
+    (table) => selectedIds.includes(table.id) && table.room_id === roomId,
+  );
+  const selectedTable = selectedTables.length === 1 ? selectedTables[0] : null;
+  function sharedTableValue<T>(pick: (table: DiningTable) => T): T | null {
+    if (selectedTables.length === 0) return null;
+    const first = pick(selectedTables[0]);
+    return selectedTables.every((table) => pick(table) === first) ? first : null;
+  }
+  const selectedFixture =
+    localFixtures.find((fixture) => fixture.id === selectedFixtureId) ?? null;
+  async function setReservationStatus(id: string, status: ReservationStatus) {
+    setActionBusy(true);
+    try {
+      await fetch(`/api/reservations/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status }),
+      });
+      const freesTable =
+        status === "cancelled" || status === "no_show" || status === "completed";
+      if (freesTable && actionTableId) {
+        const stillOpen = reservations.some(
+          (reservation) =>
+            reservation.id !== id &&
+            reservation.table_ids.includes(actionTableId) &&
+            reservation.status !== "cancelled" &&
+            reservation.status !== "completed" &&
+            reservation.status !== "no_show" &&
+            (!shift || shiftForTime(reservation.reservation_time) === shift),
+        );
+        if (!stillOpen) setActionTableId(null);
+      }
+      await onRefresh();
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  function startMove(reservation: Reservation) {
+    setLayoutMode(false);
+    setMoving(reservation);
+    setMoveTableIds([]);
+    setMoveError(null);
+    setActionTableId(null);
+  }
+
+  function toggleMoveTable(tableId: string) {
+    setMoveTableIds((prev) =>
+      prev.includes(tableId)
+        ? prev.filter((id) => id !== tableId)
+        : [...prev, tableId],
+    );
+  }
+
+  async function saveMove() {
+    if (!moving || moveTableIds.length === 0) return;
+    setActionBusy(true);
+    setMoveError(null);
+    try {
+      const res = await fetch(`/api/reservations/${moving.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          table_ids: moveTableIds,
+          preferred_table_id: moveTableIds[0],
+        }),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(data.error || "No se pudo cambiar la mesa");
+      }
+      setMoving(null);
+      setMoveTableIds([]);
+      await onRefresh();
+    } catch (error) {
+      setMoveError(
+        error instanceof Error ? error.message : "No se pudo cambiar la mesa",
+      );
+    } finally {
+      setActionBusy(false);
+    }
+  }
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3">
+    <div className="flex h-full min-h-0 w-full min-w-0 flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
         <div className="flex flex-wrap gap-1.5">
           {rooms.map((r) => (
@@ -440,6 +1228,7 @@ export function FloorPlan({
                 onClick={() => {
                   setActiveRoomId(r.id);
                   setSelectedIds([]);
+                  setSelectedFixtureId(null);
                 }}
                 className={cn(
                   "px-3 py-1.5 transition",
@@ -472,16 +1261,95 @@ export function FloorPlan({
           ))}
         </div>
         <div className="ml-auto flex flex-wrap items-center gap-2">
-          <Button
-            type="button"
-            variant={editMode ? "default" : "outline"}
-            size="sm"
-            onClick={onToggleEdit}
-            className="gap-1.5"
-          >
-            {editMode ? <Check className="size-4" /> : <Pencil className="size-4" />}
-            {editMode ? "Listo" : "Editar plano"}
-          </Button>
+          {variant === "day" ? (
+            <>
+              <Button
+                type="button"
+                size="sm"
+                variant={multiSelect ? "default" : "outline"}
+                aria-pressed={multiSelect}
+                onClick={toggleMultiSelect}
+              >
+                <ListChecks className="size-4" />
+                Seleccionar varias
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={layoutMode ? "default" : "outline"}
+                aria-pressed={layoutMode}
+                onClick={() => {
+                  setLayoutMode((on) => {
+                    if (!on) {
+                      setMoving(null);
+                      setActionTableId(null);
+                    }
+                    return !on;
+                  });
+                }}
+              >
+                <Move className="size-4" />
+                Mover mesas
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => void rotateSelectedGroup()}
+                disabled={
+                  busy ||
+                  !layoutMode ||
+                  !roomTables.some(
+                    (table) =>
+                      selectedIds.includes(table.id) && table.daily_group_id,
+                  )
+                }
+              >
+                <RotateCw className="size-4" />
+                Girar
+              </Button>
+              <p className="max-w-xs text-sm text-muted-foreground">
+                {layoutMode
+                  ? `Mover mesas del ${formatDay(date)}. Arrastra un grupo junto y, si quieres, pulsa Girar. Solo cambia este día.`
+                  : `Plano del ${formatDay(date)}. Pulsa las mesas libres para la reserva: puedes marcar varias. Con Seleccionar varias y Juntar solo cambias este día.`}
+                {selectedIds.length > 0 && (
+                  <span className="ml-1 font-medium text-[var(--ink)]">
+                    Seleccionadas: {selectedIds.length}
+                  </span>
+                )}
+              </p>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => void joinSelectedForDay()}
+                disabled={busy || selectedIds.length < 2}
+              >
+                <Link2 className="size-4" />
+                Juntar
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => void splitSelectedForDay()}
+                disabled={
+                  busy ||
+                  !roomTables.some(
+                    (table) =>
+                      selectedIds.includes(table.id) && table.daily_group_id,
+                  )
+                }
+              >
+                <Unlink className="size-4" />
+                Separar
+              </Button>
+            </>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              Plano habitual. Vale para todos los días que no juntes.
+            </p>
+          )}
         </div>
       </div>
 
@@ -495,21 +1363,79 @@ export function FloorPlan({
             type="button"
             size="sm"
             variant="outline"
-            onClick={joinSelected}
-            disabled={busy || selectedIds.length < 2}
+            onClick={() => void addFixture("wall")}
+            disabled={busy || !roomId}
           >
-            <Link2 className="size-4" />
-            Juntar mesas
+            <Minus className="size-4" />
+            Palo
           </Button>
           <Button
             type="button"
             size="sm"
             variant="outline"
-            onClick={splitSelectedCombination}
-            disabled={busy || selectedCombinations.length === 0}
+            onClick={() => void addFixture("column")}
+            disabled={busy || !roomId}
           >
-            <Unlink className="size-4" />
-            Separar combinación
+            <Square className="size-4" />
+            Columna
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => void addFixture("label")}
+            disabled={busy || !roomId}
+          >
+            <Type className="size-4" />
+            Texto
+          </Button>
+          <div className="flex items-center gap-1">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => void resizeRoom("width", -200)}
+              disabled={busy || !room || Number(room.width) <= roomLimit.width}
+            >
+              Menos ancho
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => void resizeRoom("width", 200)}
+              disabled={busy || !room || Number(room.width) >= 2400}
+            >
+              Más ancho
+            </Button>
+          </div>
+          <div className="flex items-center gap-1">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => void resizeRoom("height", -200)}
+              disabled={busy || !room || Number(room.height) <= roomLimit.height}
+            >
+              Menos alto
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => void resizeRoom("height", 200)}
+              disabled={busy || !room || Number(room.height) >= 1800}
+            >
+              Más alto
+            </Button>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant={multiSelect ? "default" : "outline"}
+            aria-pressed={multiSelect}
+            onClick={toggleMultiSelect}
+          >
+            <ListChecks className="size-4" />
+            Seleccionar varias
           </Button>
           <Button
             type="button"
@@ -551,8 +1477,9 @@ export function FloorPlan({
             Borrar salón actual
           </Button>
           <p className="w-full text-xs text-muted-foreground">
-            Arrastra las mesas con el dedo o el ratón. Mantén pulsadas varias para juntarlas.
-            En modo edición, la papelera de cada pestaña borra ese salón.
+            Pulsa una mesa para cambiarla. Arrastra una mesa si solo quieres
+            moverla. Para juntarlas un día, hazlo en Plano. Las combinaciones
+            se crean con el botón Combinaciones.
             {selectedIds.length > 0 && (
               <span className="ml-1 font-medium text-[var(--ink)]">
                 Seleccionadas: {selectedIds.length}
@@ -562,43 +1489,136 @@ export function FloorPlan({
         </div>
       )}
 
+      {comboPick && room && (
+        <p className="mb-2 text-sm text-muted-foreground">
+          Marca en el plano las mesas de esta combinación.
+        </p>
+      )}
+
+      {unassigned.length > 0 && (
+        <div className="mb-2 rounded-xl border border-orange-300 bg-orange-50 px-3 py-2 text-sm text-orange-950">
+          <p className="font-medium">
+            {unassigned.length === 1
+              ? "Esta reserva no tiene mesa, por eso no sale pintada en el plano."
+              : "Estas reservas no tienen mesa, por eso no salen pintadas en el plano."}
+          </p>
+          <div className="mt-1 flex flex-wrap gap-2">
+            {unassigned.map((reservation) => (
+              <button
+                key={reservation.id}
+                type="button"
+                onClick={() => onModifyReservation?.(reservation)}
+                className="rounded-full border border-orange-800 bg-white px-2.5 py-1 text-left text-sm font-medium text-orange-950"
+              >
+                {reservation.guest_name} · {formatTimeDisplay(reservation.reservation_time)} ·{" "}
+                {reservation.pax} pax
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
       {!room ? (
         <div className="flex flex-1 flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-[var(--line)] bg-white/50 p-8 text-center">
           <p className="text-sm font-medium text-[var(--ink)]">
             Plano en blanco
           </p>
           <p className="max-w-sm text-sm text-muted-foreground">
-            Pulsa <strong>Editar plano</strong>, escribe el nombre del salón y
-            <strong> Crear salón</strong>. Luego añade mesas y arrástralas.
+            {variant === "day"
+              ? "El plano habitual se prepara en Configuración: crea el salón y las mesas."
+              : "Escribe el nombre del salón y pulsa Crear salón. Luego añade mesas y arrástralas."}
           </p>
-          {!editMode && (
-            <Button type="button" size="sm" onClick={onToggleEdit} className="gap-1.5">
-              <Pencil className="size-4" />
-              Editar plano
-            </Button>
-          )}
         </div>
       ) : (
-        <div className="min-h-0 flex-1 overflow-auto rounded-2xl border border-[var(--line)] bg-[var(--floor)] p-2 shadow-inner sm:p-3">
+        <div className="min-h-0 w-full min-w-0 flex-1 overflow-auto overscroll-x-contain rounded-2xl border border-[var(--line)] bg-[var(--floor)] p-2 shadow-inner sm:p-3">
           <div
             ref={canvasRef}
-            className="relative mx-auto origin-top touch-none"
+            className={cn(
+              "relative origin-top",
+              (editMode || layoutMode) && "touch-none",
+            )}
             style={{
-              width: "100%",
-              maxWidth: room.width,
-              aspectRatio: `${room.width} / ${room.height}`,
+              width: Number(room.width),
+              height: Number(room.height),
               backgroundImage:
                 "linear-gradient(to right, color-mix(in oklab, var(--line) 55%, transparent) 1px, transparent 1px), linear-gradient(to bottom, color-mix(in oklab, var(--line) 55%, transparent) 1px, transparent 1px)",
               backgroundSize: "28px 28px",
               backgroundColor: "color-mix(in oklab, white 70%, var(--floor))",
             }}
           >
+            {room &&
+              roomFixtures.map((fixture) => {
+                const selected = selectedFixtureId === fixture.id;
+                const style = {
+                  left: `${(fixture.x / room.width) * 100}%`,
+                  top: `${(fixture.y / room.height) * 100}%`,
+                  width: `${(fixture.width / room.width) * 100}%`,
+                  height: `${(fixture.height / room.height) * 100}%`,
+                };
+                const look = cn(
+                  "absolute z-[1] select-none",
+                  fixture.kind === "wall" && "rounded-sm bg-zinc-800",
+                  fixture.kind === "column" &&
+                    "rounded-md bg-zinc-900 shadow-[inset_0_0_0_3px_rgba(255,255,255,0.08)]",
+                  fixture.kind === "label" &&
+                    "flex items-center justify-center rounded-md bg-white/85 px-1 text-center text-xs font-semibold text-zinc-800",
+                  editMode && "cursor-grab active:cursor-grabbing",
+                  editMode && selected && "ring-2 ring-[var(--brand)] ring-offset-2",
+                  !editMode && "pointer-events-none",
+                );
+                if (!editMode) {
+                  return (
+                    <div key={fixture.id} className={look} style={style}>
+                      {fixture.kind === "label" ? fixture.text || "Texto" : null}
+                    </div>
+                  );
+                }
+                return (
+                  <button
+                    key={fixture.id}
+                    type="button"
+                    className={look}
+                    style={style}
+                    onPointerDown={(event) => onFixturePointerDown(event, fixture)}
+                  >
+                    {fixture.kind === "label" ? fixture.text || "Texto" : null}
+                  </button>
+                );
+              })}
+            {joinedGroups.map((group) => (
+              <div
+                key={group.id}
+                className={cn(
+                  "pointer-events-none absolute rounded-3xl border-2 bg-[var(--brand)]/10",
+                  layoutMode
+                    ? "border-solid border-[var(--brand)]"
+                    : "border-dashed border-[var(--brand)]",
+                )}
+                style={{
+                  left: group.left,
+                  top: group.top,
+                  width: group.width,
+                  height: group.height,
+                }}
+              />
+            ))}
             {roomTables.map((table) => {
-              const reservation = tableStatus.get(table.id);
+              const reservation = tableStatus.map.get(table.id);
+              const bookings = tableStatus.bookings.get(table.id) ?? [];
+              const bookingCount = tableStatus.counts.get(table.id) ?? 0;
               const tone = reservation
                 ? statusTone(reservation.status)
                 : null;
-              const selected = selectedIds.includes(table.id);
+              const selected = comboPick
+                ? comboPick.selectedIds.includes(table.id)
+                : selectedIds.includes(table.id);
+              const chosenForReservation =
+                !moving &&
+                !comboPick &&
+                (highlightTableIds?.includes(table.id) ?? false);
+              const moveTarget = moving ? moveTableIds.includes(table.id) : false;
+              const doubled = bookingCount >= 2;
+              const takenInShift = bookingCount >= 1;
               const left = `${(table.x / room.width) * 100}%`;
               const top = `${(table.y / room.height) * 100}%`;
               const width = `${(table.width / room.width) * 100}%`;
@@ -609,9 +1629,34 @@ export function FloorPlan({
                   key={table.id}
                   type="button"
                   onPointerDown={(e) => onPointerDown(e, table)}
-                  onDoubleClick={() => setEditingTableId(table.id)}
+                  onClick={() => {
+                    if (comboPick) {
+                      comboPick.onToggle(table.id);
+                      return;
+                    }
+                    if (editMode) return;
+                    if (layoutMode && table.daily_group_id) return;
+                    if (moving) {
+                      toggleMoveTable(table.id);
+                      return;
+                    }
+                    const booking = tableStatus.map.get(table.id);
+                    if (!booking) {
+                      setActionTableId(null);
+                      if (!multiSelect && onToggleReservationTable) {
+                        onToggleReservationTable(table.id);
+                      }
+                      return;
+                    }
+                    setActionTableId((current) =>
+                      current === table.id ? null : table.id,
+                    );
+                  }}
+                  onDoubleClick={() => {
+                    if (editMode && !comboPick) setEditingTableId(table.id);
+                  }}
                   className={cn(
-                    "absolute flex flex-col items-center justify-center border-2 text-center shadow-sm transition select-none",
+                    "absolute z-10 flex flex-col items-center justify-center overflow-hidden border-2 text-center shadow-sm transition select-none",
                     table.shape === "round"
                       ? "rounded-full"
                       : table.shape === "square"
@@ -619,29 +1664,80 @@ export function FloorPlan({
                         : "rounded-lg",
                     table.height_preset === "high" &&
                       "shadow-[inset_0_0_0_2px_rgba(0,0,0,0.14)]",
-                    tone
-                      ? cn(tone.fill, tone.border, tone.text)
-                      : "border-[var(--brand-soft)] bg-[var(--table-free)] text-[var(--ink)]",
+                    chosenForReservation && takenInShift
+                      ? "border-orange-950 bg-orange-500 text-white"
+                      : chosenForReservation
+                        ? "border-orange-700 bg-orange-300 text-orange-950"
+                        : doubled
+                          ? "items-stretch justify-start border-orange-950 bg-orange-200 p-0 text-orange-950"
+                          : tone
+                            ? cn(tone.fill, tone.border, tone.text)
+                            : "border-[var(--brand-soft)] bg-[var(--table-free)] text-[var(--ink)]",
                     selected && "ring-2 ring-[var(--brand)] ring-offset-2",
-                    editMode && "cursor-grab active:cursor-grabbing",
+                    moveTarget && "ring-4 ring-sky-700 ring-offset-2",
+                    (comboPick || moving || (!editMode && !layoutMode && reservation)) &&
+                      "cursor-pointer",
+                    ((editMode && !comboPick) ||
+                      (layoutMode && !!table.daily_group_id)) &&
+                      "cursor-grab active:cursor-grabbing",
                   )}
                   style={{ left, top, width, height }}
                 >
-                  <span className="text-sm font-semibold leading-none sm:text-base">
-                    {table.label}
-                  </span>
-                  <span className="mt-0.5 text-[10px] opacity-80 sm:text-xs">
-                    {table.min_seats ?? 1}-{table.seats}
-                  </span>
-                  {table.height_preset === "high" && (
-                    <span className="text-[9px] font-medium uppercase tracking-wide opacity-70">
-                      alta
-                    </span>
+                  {chosenForReservation && takenInShift && (
+                    <span className="pointer-events-none absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 bg-orange-950" />
                   )}
-                  {reservation && (
-                    <span className="mt-0.5 hidden max-w-[90%] truncate text-[10px] font-medium sm:block">
-                      {reservation.guest_name.split(" ")[0]}
+                  {doubled ? (
+                    <span className="flex h-full w-full flex-col">
+                      <span className="flex h-4 shrink-0 items-center justify-center bg-white text-[11px] font-bold leading-none text-[var(--ink)]">
+                        {table.label}
+                      </span>
+                      {bookings.map((booking) => {
+                        const seated = booking.status === "arrived";
+                        return (
+                          <span
+                            key={booking.id}
+                            className={cn(
+                              "flex min-h-0 flex-1 items-center justify-center px-1 text-[10px] font-semibold leading-tight",
+                              seated
+                                ? "bg-[var(--status-arrived)] text-[var(--status-arrived-text)]"
+                                : "bg-orange-300 text-orange-950",
+                            )}
+                          >
+                            <span className="flex max-w-full flex-col items-center leading-tight">
+                              <span className="max-w-full truncate">
+                                {booking.guest_name.split(" ")[0]}
+                              </span>
+                              {seated && (
+                                <span className="text-[8px] font-bold uppercase tracking-wide">
+                                  Sentada
+                                </span>
+                              )}
+                            </span>
+                          </span>
+                        );
+                      })}
                     </span>
+                  ) : (
+                    <>
+                      <span className="text-sm font-semibold leading-none sm:text-base">
+                        {table.label}
+                      </span>
+                      {table.height_preset === "high" && (
+                        <span className="text-[9px] font-medium uppercase tracking-wide opacity-70">
+                          alta
+                        </span>
+                      )}
+                      {reservation && (
+                        <span className="mt-0.5 max-w-[90%] truncate text-[10px] font-medium">
+                          {reservation.guest_name.split(" ")[0]}
+                        </span>
+                      )}
+                      {reservation?.status === "arrived" && (
+                        <span className="text-[9px] font-bold uppercase tracking-wide">
+                          Sentada
+                        </span>
+                      )}
+                    </>
                   )}
                   {editMode && (
                     <Move className="pointer-events-none absolute right-1 top-1 size-3 opacity-50" />
@@ -653,52 +1749,107 @@ export function FloorPlan({
         </div>
       )}
 
-      {selectedTable && (
+      {editMode && selectedTables.length > 0 && (
         <div className="grid gap-3 rounded-xl border border-[var(--line)] bg-white p-3 sm:grid-cols-2 lg:grid-cols-4">
           <div className="grid gap-1 sm:col-span-2 lg:col-span-4">
             <p className="text-sm font-medium text-[var(--ink)]">
-              Editar mesa {selectedTable.label}
+              {selectedTables.length === 1
+                ? `Editar mesa ${selectedTables[0].label}`
+                : `Editar ${selectedTables.length} mesas`}
             </p>
             <p className="text-xs text-muted-foreground">
-              Sin medidas: elige altura, tamaño y forma. Por defecto baja,
-              mediana y cuadrada.
+              {selectedTables.length === 1
+                ? "Cada cambio se guarda solo. Del 1 al 99 se ven directo; escribe 1 para las 100 y 2 para las 200. El número no se puede repetir."
+                : "Lo que elijas aquí se aplica a todas las mesas marcadas y se guarda solo."}
             </p>
+            {tableError && (
+              <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-destructive" role="alert">
+                {tableError}
+              </p>
+            )}
           </div>
-          <div className="grid gap-1">
-            <Label>Etiqueta</Label>
-            <Input
-              value={selectedTable.label}
-              onChange={(e) =>
-                setLocalTables((prev) =>
-                  prev.map((t) =>
-                    t.id === selectedTable.id
-                      ? { ...t, label: e.target.value }
-                      : t,
-                  ),
-                )
-              }
-            />
-          </div>
+          {selectedTable && (
+            <div className="grid gap-1">
+              <Label>Número</Label>
+              <Select
+                value={selectedTable.label}
+                onOpenChange={(open) => {
+                  if (!open) setNumberQuery("");
+                }}
+                onValueChange={(value) => {
+                  void applyTablePatch({ label: value });
+                }}
+              >
+                <SelectTrigger className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent position="popper" className="max-h-72">
+                  <div
+                    className="sticky top-0 z-10 bg-popover p-1"
+                    onPointerDown={(event) => event.stopPropagation()}
+                  >
+                    <Input
+                      value={numberQuery}
+                      inputMode="numeric"
+                      placeholder="1 = 100, 2 = 200…"
+                      onChange={(event) =>
+                        setNumberQuery(
+                          event.target.value.replace(/\D/g, "").slice(0, 3),
+                        )
+                      }
+                      onKeyDown={(event) => {
+                        if (event.key !== "Escape") event.stopPropagation();
+                      }}
+                    />
+                  </div>
+                  {(() => {
+                    const visible = numbersForQuery(numberQuery.trim());
+                    const options = visible.includes(selectedTable.label)
+                      ? visible
+                      : [selectedTable.label, ...visible];
+                    return (
+                      <>
+                        {numberQuery.trim() && visible.length === 0 && (
+                          <p className="px-2 py-2 text-sm text-muted-foreground">
+                            Ningún número
+                          </p>
+                        )}
+                        {options.map((number) => (
+                          <SelectItem
+                            key={number}
+                            value={number}
+                            className={
+                              visible.includes(number) ? undefined : "hidden"
+                            }
+                          >
+                            {number}
+                          </SelectItem>
+                        ))}
+                      </>
+                    );
+                  })()}
+                </SelectContent>
+              </Select>
+            </div>
+          )}
           <div className="grid gap-1">
             <Label>Altura</Label>
             <Select
-              value={selectedTable.height_preset ?? "low"}
-              onValueChange={(value) =>
-                setLocalTables((prev) =>
-                  prev.map((t) =>
-                    t.id === selectedTable.id
-                      ? patchTablePresets(t, {
-                          height_preset: value as TableHeightPreset,
-                        })
-                      : t,
-                  ),
-                )
-              }
+              value={sharedTableValue((table) => table.height_preset) ?? "mixed"}
+              onValueChange={(value) => {
+                if (value === "mixed") return;
+                void applyTablePatch({
+                  height_preset: value as TableHeightPreset,
+                });
+              }}
             >
               <SelectTrigger className="w-full">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
+                {sharedTableValue((table) => table.height_preset) == null && (
+                  <SelectItem value="mixed">Varias</SelectItem>
+                )}
                 <SelectItem value="low">Baja</SelectItem>
                 <SelectItem value="high">Alta</SelectItem>
               </SelectContent>
@@ -707,23 +1858,21 @@ export function FloorPlan({
           <div className="grid gap-1">
             <Label>Tamaño</Label>
             <Select
-              value={selectedTable.size_preset ?? "medium"}
-              onValueChange={(value) =>
-                setLocalTables((prev) =>
-                  prev.map((t) =>
-                    t.id === selectedTable.id
-                      ? patchTablePresets(t, {
-                          size_preset: value as TableSizePreset,
-                        })
-                      : t,
-                  ),
-                )
-              }
+              value={sharedTableValue((table) => table.size_preset) ?? "mixed"}
+              onValueChange={(value) => {
+                if (value === "mixed") return;
+                void applyTablePatch({
+                  size_preset: value as TableSizePreset,
+                });
+              }}
             >
               <SelectTrigger className="w-full">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
+                {sharedTableValue((table) => table.size_preset) == null && (
+                  <SelectItem value="mixed">Varias</SelectItem>
+                )}
                 <SelectItem value="small">Pequeña</SelectItem>
                 <SelectItem value="medium">Mediana</SelectItem>
                 <SelectItem value="large">Grande</SelectItem>
@@ -733,83 +1882,268 @@ export function FloorPlan({
           <div className="grid gap-1">
             <Label>Forma</Label>
             <Select
-              value={selectedTable.shape ?? "square"}
-              onValueChange={(value) =>
-                setLocalTables((prev) =>
-                  prev.map((t) =>
-                    t.id === selectedTable.id
-                      ? patchTablePresets(t, {
-                          shape: value as TableShape,
-                        })
-                      : t,
-                  ),
-                )
-              }
+              value={sharedTableValue((table) => table.shape) ?? "mixed"}
+              onValueChange={(value) => {
+                if (value === "mixed") return;
+                void applyTablePatch({ shape: value as TableShape });
+              }}
             >
               <SelectTrigger className="w-full">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
+                {sharedTableValue((table) => table.shape) == null && (
+                  <SelectItem value="mixed">Varias</SelectItem>
+                )}
                 <SelectItem value="square">Cuadrada</SelectItem>
                 <SelectItem value="rect">Rectangular</SelectItem>
                 <SelectItem value="round">Redonda</SelectItem>
               </SelectContent>
             </Select>
           </div>
+          {selectedTables.some((table) => table.shape === "rect") && (
+            <div className="grid gap-1">
+              <Label>Orientación</Label>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => void applyTablePatch({ orientation: "toggle" })}
+              >
+                <RotateCw className="size-4" />
+                Girar
+              </Button>
+            </div>
+          )}
           <div className="grid gap-1">
             <Label>Comensales mín.</Label>
-            <Input
-              type="number"
-              min={1}
-              value={selectedTable.min_seats ?? 1}
-              onChange={(e) =>
-                setLocalTables((prev) =>
-                  prev.map((t) =>
-                    t.id === selectedTable.id
-                      ? patchTablePresets(t, {
-                          min_seats: Number(e.target.value) || 1,
-                        })
-                      : t,
-                  ),
-                )
+            <Select
+              value={
+                sharedTableValue((table) => table.min_seats)?.toString() ??
+                "mixed"
               }
-            />
+              onValueChange={(value) => {
+                if (value === "mixed") return;
+                void applyTablePatch({ min_seats: Number(value) });
+              }}
+            >
+              <SelectTrigger className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {sharedTableValue((table) => table.min_seats) == null && (
+                  <SelectItem value="mixed">Varios</SelectItem>
+                )}
+                {seatChoices(sharedTableValue((table) => table.min_seats)).map(
+                  (option) => (
+                    <SelectItem key={`min-${option}`} value={option}>
+                      {option}
+                    </SelectItem>
+                  ),
+                )}
+              </SelectContent>
+            </Select>
           </div>
           <div className="grid gap-1">
             <Label>Comensales máx.</Label>
-            <Input
-              type="number"
-              min={1}
-              value={selectedTable.seats}
-              onChange={(e) =>
-                setLocalTables((prev) =>
-                  prev.map((t) =>
-                    t.id === selectedTable.id
-                      ? patchTablePresets(t, {
-                          seats: Number(e.target.value) || 1,
-                        })
-                      : t,
-                  ),
-                )
+            <Select
+              value={
+                sharedTableValue((table) => table.seats)?.toString() ?? "mixed"
               }
-            />
+              onValueChange={(value) => {
+                if (value === "mixed") return;
+                void applyTablePatch({ seats: Number(value) });
+              }}
+            >
+              <SelectTrigger className="w-full">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {sharedTableValue((table) => table.seats) == null && (
+                  <SelectItem value="mixed">Varios</SelectItem>
+                )}
+                {seatChoices(sharedTableValue((table) => table.seats)).map(
+                  (option) => (
+                    <SelectItem key={`max-${option}`} value={option}>
+                      {option}
+                    </SelectItem>
+                  ),
+                )}
+              </SelectContent>
+            </Select>
           </div>
           <div className="flex items-end gap-2 sm:col-span-2 lg:col-span-2">
             <Button
               type="button"
-              onClick={() => void saveTableEdits(selectedTable)}
-              disabled={busy}
-            >
-              Guardar mesa
-            </Button>
-            <Button
-              type="button"
               variant="ghost"
-              onClick={() => setEditingTableId(null)}
+              onClick={() => {
+                setEditingTableId(null);
+                setSelectedIds([]);
+              }}
             >
               Cerrar
             </Button>
           </div>
+        </div>
+      )}
+
+      {editMode && selectedFixture && (
+        <div className="flex flex-wrap items-end gap-3 rounded-xl border border-[var(--line)] bg-white p-3">
+          <div className="grid gap-1">
+            <p className="text-sm font-medium text-[var(--ink)]">
+              {selectedFixture.kind === "wall"
+                ? "Palo"
+                : selectedFixture.kind === "column"
+                  ? "Columna"
+                  : "Texto"}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              {selectedFixture.kind === "wall"
+                ? "Arrástralo para hacer una pared. Gíralo si la quieres en vertical."
+                : selectedFixture.kind === "column"
+                  ? "Cuadrado oscuro para marcar una columna."
+                  : "Escribe el nombre del espacio, por ejemplo Barra."}
+            </p>
+          </div>
+          {selectedFixture.kind === "label" && (
+            <div className="grid gap-1">
+              <Label htmlFor="fixture-text">Texto</Label>
+              <Input
+                id="fixture-text"
+                value={selectedFixture.text}
+                onChange={(event) => {
+                  const text = event.target.value;
+                  setLocalFixtures((prev) =>
+                    prev.map((item) =>
+                      item.id === selectedFixture.id ? { ...item, text } : item,
+                    ),
+                  );
+                  void saveFixtureText(selectedFixture, text);
+                }}
+                className="h-8 w-48"
+              />
+            </div>
+          )}
+          {selectedFixture.kind === "wall" && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => void rotateFixture(selectedFixture)}
+            >
+              Girar
+            </Button>
+          )}
+          <Button
+            type="button"
+            size="sm"
+            variant="destructive"
+            disabled={busy}
+            onClick={() => void deleteFixture(selectedFixture)}
+          >
+            <Trash2 className="size-4" />
+            Borrar
+          </Button>
+        </div>
+      )}
+
+      {moving && variant === "day" && !comboPick && (
+        <div className="fixed inset-x-3 bottom-3 z-50 mx-auto max-w-lg space-y-2 rounded-2xl border border-sky-700 bg-white p-3 shadow-xl">
+          <p className="text-sm font-medium text-[var(--ink)]">
+            {moving.guest_name} está en la mesa{" "}
+            {moving.table_labels.join("+") || "sin asignar"}. Pulsa la mesa
+            nueva. Puedes marcar varias.
+          </p>
+          <p className="text-sm text-muted-foreground">
+            {moveTableIds.length === 0
+              ? "Todavía no has marcado la mesa nueva."
+              : `Nueva mesa: ${localTables
+                  .filter((table) => moveTableIds.includes(table.id))
+                  .map((table) => table.label)
+                  .sort((a, b) => a.localeCompare(b, "es", { numeric: true }))
+                  .join("+")}`}
+          </p>
+          {moveError && (
+            <p className="text-sm text-destructive" role="alert">
+              {moveError}
+            </p>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              size="sm"
+              disabled={actionBusy || moveTableIds.length === 0}
+              onClick={() => void saveMove()}
+            >
+              {actionBusy ? "Guardando..." : "Sentar aquí"}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={actionBusy}
+              onClick={() => {
+                setMoving(null);
+                setMoveTableIds([]);
+                setMoveError(null);
+              }}
+            >
+              Cancelar
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {actionTableId && variant === "day" && !comboPick && !moving && onModifyReservation && (
+        <div className="fixed inset-x-3 bottom-3 z-50 mx-auto max-w-lg space-y-3 rounded-2xl border border-[var(--line)] bg-white p-3 shadow-xl">
+          {(tableStatus.map.get(actionTableId)
+            ? reservations.filter(
+                (reservation) =>
+                  reservation.table_ids.includes(actionTableId) &&
+                  reservation.status !== "cancelled" &&
+                  reservation.status !== "completed" &&
+                  reservation.status !== "no_show" &&
+                  (!shift || shiftForTime(reservation.reservation_time) === shift),
+              )
+            : []
+          ).map((reservation) => (
+            <div key={reservation.id}>
+              <p className="mb-2 flex flex-wrap items-center gap-2 text-sm font-medium text-[var(--ink)]">
+                <span>
+                  Mesa {reservation.table_labels.join("+") || "sin asignar"} ·{" "}
+                  {reservation.guest_name} ·{" "}
+                  {formatTimeDisplay(reservation.reservation_time)}
+                </span>
+                <span
+                  className={cn(
+                    "rounded-full border px-2 py-0.5 text-[11px] font-semibold",
+                    statusTone(reservation.status).chip,
+                  )}
+                >
+                  {STATUS_LABEL[reservation.status]}
+                </span>
+              </p>
+              <ReservationActions
+                reservation={reservation}
+                busy={actionBusy}
+                onStatus={(id, status) => void setReservationStatus(id, status)}
+                onEdit={(item) => {
+                  setActionTableId(null);
+                  onModifyReservation(item);
+                }}
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="mt-2"
+                disabled={actionBusy}
+                onClick={() => startMove(reservation)}
+              >
+                Cambiar de mesa
+              </Button>
+            </div>
+          ))}
         </div>
       )}
 
@@ -818,13 +2152,27 @@ export function FloorPlan({
           <span className="size-3 rounded-sm bg-[var(--table-free)] border border-[var(--brand-soft)]" />
           Libre
         </span>
+        {highlightTableIds && highlightTableIds.length > 0 && (
+          <span className="inline-flex items-center gap-1.5">
+            <span className="size-3 rounded-sm border border-orange-700 bg-orange-300" />
+            Elegida
+          </span>
+        )}
         <span className="inline-flex items-center gap-1.5">
           <span className="size-3 rounded-sm bg-[var(--status-confirmed)] border border-[var(--status-confirmed-border)]" />
           Reservada
         </span>
         <span className="inline-flex items-center gap-1.5">
+          <span className="flex h-3 w-4 flex-col overflow-hidden rounded-sm border border-orange-950">
+            <span className="h-1 bg-white" />
+            <span className="flex-1 bg-orange-300" />
+            <span className="flex-1 bg-[var(--status-arrived)]" />
+          </span>
+          Doble turno
+        </span>
+        <span className="inline-flex items-center gap-1.5">
           <span className="size-3 rounded-sm bg-[var(--status-arrived)] border border-[var(--status-arrived-border)]" />
-          Ha llegado
+          Sentada
         </span>
       </div>
     </div>

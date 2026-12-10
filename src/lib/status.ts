@@ -1,10 +1,11 @@
 import type { ReservationStatus } from "@/lib/types";
 
 export const STATUS_LABEL: Record<ReservationStatus, string> = {
-  confirmed: "Confirmada",
-  arrived: "Ha llegado",
-  completed: "Terminada",
+  confirmed: "Pendiente",
+  arrived: "Sentada",
+  completed: "Se ha ido",
   cancelled: "Cancelada",
+  no_show: "No show",
 };
 
 export function statusTone(status: ReservationStatus): {
@@ -34,6 +35,13 @@ export function statusTone(status: ReservationStatus): {
         border: "border-[var(--status-cancelled-border)]",
         text: "text-[var(--status-cancelled-text)]",
         chip: "bg-[var(--status-cancelled)] text-[var(--status-cancelled-text)] border-[var(--status-cancelled-border)]",
+      };
+    case "no_show":
+      return {
+        fill: "bg-amber-100",
+        border: "border-amber-700",
+        text: "text-amber-950",
+        chip: "bg-amber-100 text-amber-950 border-amber-700",
       };
     default:
       return {

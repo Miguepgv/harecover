@@ -1,6 +1,7 @@
 import type {
   DiningTable,
   TableHeightPreset,
+  TableOrientation,
   TableShape,
   TableSizePreset,
 } from "@/lib/types";
@@ -22,10 +23,14 @@ export const DEFAULT_TABLE_PRESETS = {
 export function dimensionsForPreset(
   size: TableSizePreset,
   shape: TableShape,
+  orientation: TableOrientation = "horizontal",
 ): { width: number; height: number } {
   const base = SIZE_PX[size] ?? SIZE_PX.medium;
   if (shape === "rect") {
-    return { width: Math.round(base * 1.4), height: base };
+    const long = Math.round(base * 1.4);
+    return orientation === "vertical"
+      ? { width: base, height: long }
+      : { width: long, height: base };
   }
   return { width: base, height: base };
 }
@@ -50,6 +55,7 @@ export function normalizeTableRow(row: {
   shape: string;
   size_preset?: string | null;
   height_preset?: string | null;
+  orientation?: string | null;
 }): DiningTable {
   const rawShape = String(row.shape);
   const shape = (["square", "rect", "round"].includes(rawShape)
@@ -65,12 +71,15 @@ export function normalizeTableRow(row: {
       ? row.height_preset
       : "low"
   ) as TableHeightPreset;
+  const orientation = (
+    row.orientation === "vertical" ? "vertical" : "horizontal"
+  ) as TableOrientation;
   const seats = Number(row.seats) || 4;
   const min_seats = Math.max(
     1,
     Math.min(seats, Number(row.min_seats) || 1),
   );
-  const dims = dimensionsForPreset(size_preset, shape);
+  const dims = dimensionsForPreset(size_preset, shape, orientation);
 
   return {
     id: String(row.id),
@@ -85,6 +94,7 @@ export function normalizeTableRow(row: {
     shape,
     size_preset,
     height_preset,
+    orientation,
   };
 }
 
@@ -94,10 +104,21 @@ export function withPresetDimensions(
     "size_preset" | "shape" | "height_preset" | "min_seats" | "seats"
   > &
     Partial<DiningTable>,
-): Pick<DiningTable, "width" | "height" | "size_preset" | "shape" | "height_preset" | "min_seats" | "seats"> {
+): Pick<
+  DiningTable,
+  | "width"
+  | "height"
+  | "size_preset"
+  | "shape"
+  | "height_preset"
+  | "orientation"
+  | "min_seats"
+  | "seats"
+> {
   const size_preset = table.size_preset ?? "medium";
   const shape = table.shape ?? "square";
-  const dims = dimensionsForPreset(size_preset, shape);
+  const orientation = table.orientation === "vertical" ? "vertical" : "horizontal";
+  const dims = dimensionsForPreset(size_preset, shape, orientation);
   const seats = Math.max(1, table.seats ?? 4);
   const min_seats = Math.max(1, Math.min(seats, table.min_seats ?? 1));
   return {
@@ -105,6 +126,7 @@ export function withPresetDimensions(
     size_preset,
     shape,
     height_preset: table.height_preset ?? "low",
+    orientation,
     min_seats,
     seats,
   };

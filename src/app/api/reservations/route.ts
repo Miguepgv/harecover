@@ -5,7 +5,7 @@ import {
   getReservationsForDate,
 } from "@/lib/data";
 import { suggestCombinations } from "@/lib/suggestions";
-import { todayISODate } from "@/lib/time";
+import { isQuarterHour, todayISODate } from "@/lib/time";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -63,8 +63,20 @@ export async function POST(request: Request) {
     if (!body.guest_name || !body.reservation_date || !body.reservation_time) {
       return privateJson({ error: "Faltan datos" }, { status: 400 });
     }
+    if (!String(body.booked_by ?? "").trim()) {
+      return privateJson(
+        { error: "Falta quién apunta la reserva" },
+        { status: 400 },
+      );
+    }
     if (!body.pax || Number(body.pax) < 1) {
       return privateJson({ error: "Pax inválido" }, { status: 400 });
+    }
+    if (!isQuarterHour(String(body.reservation_time))) {
+      return privateJson(
+        { error: "La hora tiene que ser en punto, y cuarto, y media o menos cuarto" },
+        { status: 400 },
+      );
     }
 
     const reservation = await createReservation({
@@ -74,6 +86,7 @@ export async function POST(request: Request) {
       phone: body.phone,
       pax: Number(body.pax),
       notes: body.notes,
+      booked_by: body.booked_by,
       preferred_table_id: body.preferred_table_id,
       table_ids: body.table_ids,
       auto_assign: body.auto_assign === true,

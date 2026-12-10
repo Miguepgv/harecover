@@ -2,11 +2,20 @@ export type ReservationStatus =
   | "confirmed"
   | "arrived"
   | "completed"
-  | "cancelled";
+  | "cancelled"
+  | "no_show";
+
+export interface CustomerLookup {
+  known: boolean;
+  name: string | null;
+  visits: number;
+  no_shows: number;
+}
 
 export type TableShape = "square" | "rect" | "round";
 export type TableSizePreset = "small" | "medium" | "large";
 export type TableHeightPreset = "low" | "high";
+export type TableOrientation = "horizontal" | "vertical";
 
 export interface Venue {
   id: string;
@@ -38,6 +47,15 @@ export interface DiningTable {
   shape: TableShape;
   size_preset: TableSizePreset;
   height_preset: TableHeightPreset;
+  /** Solo cambia las rectangulares: horizontal es más ancha, vertical más alta. */
+  orientation: TableOrientation;
+  /** Posición solo para el día consultado. Null usa x/y del plano habitual. */
+  daily_x?: number | null;
+  daily_y?: number | null;
+  /** Mesas con el mismo id están juntas ese día. */
+  daily_group_id?: string | null;
+  /** Giro solo de hoy. Null usa la orientación del plano habitual. */
+  daily_orientation?: TableOrientation | null;
 }
 
 export interface TableCombination {
@@ -58,6 +76,7 @@ export interface Reservation {
   phone: string | null;
   pax: number;
   notes: string | null;
+  booked_by: string | null;
   preferred_table_id: string | null;
   status: ReservationStatus;
   table_ids: string[];
@@ -72,12 +91,26 @@ export interface CombinationSuggestion {
   reason?: string;
 }
 
+export type FloorFixtureKind = "wall" | "column" | "label";
+
+export interface FloorFixture {
+  id: string;
+  room_id: string;
+  kind: FloorFixtureKind;
+  text: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface FloorState {
   venue: Venue;
   venues: Venue[];
   rooms: Room[];
   tables: DiningTable[];
   combinations: TableCombination[];
+  fixtures: FloorFixture[];
 }
 
 export interface CreateReservationInput {
@@ -87,6 +120,7 @@ export interface CreateReservationInput {
   phone?: string | null;
   pax: number;
   notes?: string | null;
+  booked_by?: string | null;
   preferred_table_id?: string | null;
   table_ids?: string[];
   auto_assign?: boolean;

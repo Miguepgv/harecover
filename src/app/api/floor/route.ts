@@ -8,8 +8,10 @@ export async function GET(request: Request) {
   try {
     const identity = await requireViewer(request);
     if (identity instanceof Response) return identity;
-    const venueId = new URL(request.url).searchParams.get("venue");
-    const floor = await getFloorState(venueId);
+    const url = new URL(request.url);
+    const venueId = url.searchParams.get("venue");
+    const date = url.searchParams.get("date");
+    const floor = await getFloorState(venueId, date);
     return privateJson(floor);
   } catch (error) {
     console.error("GET /api/floor", error);

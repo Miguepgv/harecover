@@ -27,9 +27,12 @@ export async function POST(request: Request) {
     if (
       !body.name ||
       !Array.isArray(body.table_ids) ||
-      body.table_ids.length === 0
+      body.table_ids.length < 2
     ) {
-      return privateJson({ error: "Datos incompletos" }, { status: 400 });
+      return privateJson(
+        { error: "Una combinación necesita al menos dos mesas" },
+        { status: 400 },
+      );
     }
 
     const combo = await createCombination({
@@ -42,6 +45,12 @@ export async function POST(request: Request) {
     });
     return privateJson(combo, { status: 201 });
   } catch (error) {
+    if (error instanceof Error && error.message === "Ya existe") {
+      return privateJson(
+        { error: "Ya existe", message: "Ya existe" },
+        { status: 409 },
+      );
+    }
     console.error("POST /api/combinations", error);
     return privateJson(
       {

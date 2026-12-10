@@ -1,4 +1,5 @@
 import { sql } from "@/lib/db";
+import { phoneKey } from "@/lib/phone";
 import { pickBestCombination, suggestCombinations } from "@/lib/suggestions";
 import {
   DEFAULT_TABLE_PRESETS,
@@ -7,7 +8,10 @@ import {
 } from "@/lib/table-presets";
 import type {
   CreateReservationInput,
+  CustomerLookup,
   DiningTable,
+  FloorFixture,
+  FloorFixtureKind,
   FloorState,
   Reservation,
   ReservationStatus,
@@ -49,6 +53,7 @@ type TableRow = {
   shape: string;
   size_preset?: string;
   height_preset?: string;
+  orientation?: string;
 };
 
 type CombinationRow = {
@@ -73,6 +78,7 @@ type ReservationRow = {
   phone: string | null;
   pax: number;
   notes: string | null;
+  booked_by: string | null;
   preferred_table_id: string | null;
   status: ReservationStatus;
   venue_id: string;
@@ -102,14 +108,101 @@ export async function resolveVenueId(venueId?: string | null): Promise<string> {
 
 function mapDate(value: string | Date): string {
   if (typeof value === "string") return value.slice(0, 10);
-  return value.toISOString().slice(0, 10);
+  const yyyy = value.getFullYear();
+  const mm = String(value.getMonth() + 1).padStart(2, "0");
+  const dd = String(value.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
 }
 
 function mapTime(value: string): string {
   return normalizeTime(String(value).slice(0, 5));
 }
 
-export async function getFloorState(venueId?: string | null): Promise<FloorState> {
+type DailyLayoutRow = {
+  table_id: string;
+  x: number;
+  y: number;
+  group_id: string;
+  orientation?: string | null;
+};
+
+function arrangeJoined(
+  tables: Array<{ id: string; x: number; y: number; width: number; height: number }>,
+  room: { width: number; height: number },
+): Array<{ id: string; x: number; y: number }> {
+  const gap = 6;
+  const margin = 12;
+  const sorted = [...tables].sort((a, b) => a.x - b.x || a.y - b.y);
+  const maxRow = Math.max(80, room.width - margin * 2);
+  const rows: typeof sorted[] = [];
+  let row: typeof sorted = [];
+  let rowWidth = 0;
+
+  for (const table of sorted) {
+    const next =
+      row.length === 0 ? table.width : rowWidth + gap + table.width;
+    if (row.length > 0 && next > maxRow) {
+      rows.push(row);
+      row = [table];
+      rowWidth = table.width;
+    } else {
+      row.push(table);
+      rowWidth = next;
+    }
+  }
+  if (row.length > 0) rows.push(row);
+
+  const rowHeights = rows.map((entry) =>
+    Math.max(...entry.map((table) => table.height)),
+  );
+  const blockHeight =
+    rowHeights.reduce((sum, height) => sum + height, 0) +
+    gap * Math.max(0, rows.length - 1);
+  const blockWidth = Math.max(
+    ...rows.map(
+      (entry) =>
+        entry.reduce((sum, table) => sum + table.width, 0) +
+        gap * Math.max(0, entry.length - 1),
+    ),
+  );
+  const centerX =
+    sorted.reduce((sum, table) => sum + table.x + table.width / 2, 0) /
+    sorted.length;
+  const centerY =
+    sorted.reduce((sum, table) => sum + table.y + table.height / 2, 0) /
+    sorted.length;
+  const left = Math.max(
+    margin,
+    Math.min(centerX - blockWidth / 2, room.width - blockWidth - margin),
+  );
+  const top = Math.max(
+    margin,
+    Math.min(centerY - blockHeight / 2, room.height - blockHeight - margin),
+  );
+
+  const positions: Array<{ id: string; x: number; y: number }> = [];
+  let y = top;
+  for (let index = 0; index < rows.length; index += 1) {
+    const entry = rows[index];
+    const height = rowHeights[index];
+    let x = left;
+    for (const table of entry) {
+      positions.push({
+        id: table.id,
+        x: Math.round(x),
+        y: Math.round(y + (height - table.height) / 2),
+      });
+      x += table.width + gap;
+    }
+    y += height + gap;
+  }
+  return positions;
+}
+
+export async function getFloorState(
+  venueId?: string | null,
+  date?: string | null,
+): Promise<FloorState> {
   const venues = await listVenues();
   const activeVenueId = await resolveVenueId(venueId);
   const venue =
@@ -155,15 +248,54 @@ export async function getFloorState(venueId?: string | null): Promise<FloorState
     membersByCombination.set(member.combination_id, list);
   }
 
+  const dailyByTable = new Map<string, DailyLayoutRow>();
+  const layoutDate = date?.slice(0, 10) ?? "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(layoutDate) && tables.length > 0) {
+    const placeholders = tables.map((_, index) => `$${index + 2}`).join(", ");
+    const layouts = await sql<DailyLayoutRow>(
+      `select table_id, x, y, group_id::text as group_id, orientation
+       from daily_table_layouts
+       where layout_date = $1 and table_id in (${placeholders})`,
+      [layoutDate, ...tables.map((table) => table.id)],
+    );
+    for (const layout of layouts) dailyByTable.set(layout.table_id, layout);
+  }
+
+  let fixtures: FloorFixture[] = [];
+  if (roomIds.length > 0) {
+    const placeholders = roomIds.map((_, index) => `$${index + 1}`).join(", ");
+    const fixtureRows = await sql<FixtureRow>(
+      `select * from floor_fixtures
+       where room_id in (${placeholders})
+       order by created_at asc`,
+      roomIds,
+    );
+    fixtures = fixtureRows.map(normalizeFixtureRow);
+  }
+
   return {
     venue,
     venues,
     rooms: rooms as Room[],
-    tables: tables.map((row) => normalizeTableRow(row)),
+    tables: tables.map((row) => {
+      const table = normalizeTableRow(row);
+      const daily = dailyByTable.get(table.id);
+      return {
+        ...table,
+        daily_x: daily ? Number(daily.x) : null,
+        daily_y: daily ? Number(daily.y) : null,
+        daily_group_id: daily?.group_id ?? null,
+        daily_orientation:
+          daily?.orientation === "vertical" || daily?.orientation === "horizontal"
+            ? daily.orientation
+            : null,
+      };
+    }),
     combinations: combinations.map((c) => ({
       ...c,
       table_ids: membersByCombination.get(c.id) ?? [],
     })),
+    fixtures,
   };
 }
 
@@ -217,6 +349,7 @@ export async function getReservationsForDate(
       phone: row.phone,
       pax: row.pax,
       notes: row.notes,
+      booked_by: row.booked_by,
       preferred_table_id: row.preferred_table_id,
       status: row.status,
       table_ids: assigned.ids,
@@ -240,6 +373,70 @@ async function setReservationTables(
       [reservationId, tableId],
     );
   }
+}
+
+async function rememberCustomer(
+  venueId: string,
+  phone: string | null,
+  name: string,
+) {
+  const key = phoneKey(phone);
+  if (!key || !name.trim()) return;
+  await sql(
+    `insert into customers (venue_id, phone, name)
+     values ($1, $2, $3)
+     on conflict (venue_id, phone)
+     do update set name = excluded.name, updated_at = now()`,
+    [venueId, key, name.trim()],
+  );
+}
+
+export async function lookupCustomer(
+  phone: string,
+  venueId?: string | null,
+): Promise<CustomerLookup> {
+  const key = phoneKey(phone);
+  const empty: CustomerLookup = {
+    known: false,
+    name: null,
+    visits: 0,
+    no_shows: 0,
+  };
+  if (!key) return empty;
+  const activeVenueId = await resolveVenueId(venueId);
+  const counts = await sql<{ visits: number; no_shows: number }>(
+    `select
+       count(*) filter (where status in ('arrived', 'completed'))::int as visits,
+       count(*) filter (where status = 'no_show')::int as no_shows
+     from reservations
+     where venue_id = $1
+       and right(regexp_replace(coalesce(phone, ''), '\\D', '', 'g'), 9) = $2`,
+    [activeVenueId, key],
+  );
+  const saved = await sql<{ name: string }>(
+    "select name from customers where venue_id = $1 and phone = $2",
+    [activeVenueId, key],
+  );
+  const latest = saved[0]
+    ? []
+    : await sql<{ guest_name: string }>(
+        `select guest_name
+         from reservations
+         where venue_id = $1
+           and right(regexp_replace(coalesce(phone, ''), '\\D', '', 'g'), 9) = $2
+         order by reservation_date desc, reservation_time desc
+         limit 1`,
+        [activeVenueId, key],
+      );
+  const name = saved[0]?.name ?? latest[0]?.guest_name ?? null;
+  const visits = counts[0]?.visits ?? 0;
+  const noShows = counts[0]?.no_shows ?? 0;
+  return {
+    known: Boolean(name) || visits > 0 || noShows > 0,
+    name,
+    visits,
+    no_shows: noShows,
+  };
 }
 
 export async function createReservation(
@@ -277,8 +474,8 @@ export async function createReservation(
 
   const rows = await sql<{ id: string }>(
     `insert into reservations
-      (reservation_date, reservation_time, guest_name, phone, pax, notes, preferred_table_id, status, venue_id)
-     values ($1, $2, $3, $4, $5, $6, $7, 'confirmed', $8)
+      (reservation_date, reservation_time, guest_name, phone, pax, notes, booked_by, preferred_table_id, status, venue_id)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, 'confirmed', $9)
      returning id`,
     [
       input.reservation_date,
@@ -287,6 +484,7 @@ export async function createReservation(
       input.phone?.trim() || null,
       input.pax,
       input.notes?.trim() || null,
+      input.booked_by?.trim() || null,
       input.preferred_table_id || null,
       venueId,
     ],
@@ -296,6 +494,7 @@ export async function createReservation(
   if (tableIds.length > 0) {
     await setReservationTables(id, tableIds);
   }
+  await rememberCustomer(venueId, input.phone?.trim() || null, input.guest_name);
 
   const created = await getReservationsForDate(
     input.reservation_date,
@@ -327,6 +526,10 @@ export async function updateReservation(
   const nextPax = patch.pax ?? current.pax;
   const nextNotes =
     patch.notes !== undefined ? patch.notes?.trim() || null : current.notes;
+  const nextBookedBy =
+    patch.booked_by !== undefined
+      ? patch.booked_by?.trim() || null
+      : current.booked_by;
   const nextPreferred =
     patch.preferred_table_id !== undefined
       ? patch.preferred_table_id || null
@@ -341,8 +544,9 @@ export async function updateReservation(
       phone = $5,
       pax = $6,
       notes = $7,
-      preferred_table_id = $8,
-      status = $9
+      booked_by = $8,
+      preferred_table_id = $9,
+      status = $10
      where id = $1`,
     [
       id,
@@ -352,6 +556,7 @@ export async function updateReservation(
       nextPhone,
       nextPax,
       nextNotes,
+      nextBookedBy,
       nextPreferred,
       nextStatus,
     ],
@@ -376,6 +581,8 @@ export async function updateReservation(
       await setReservationTables(id, best.table_ids);
     }
   }
+
+  await rememberCustomer(current.venue_id, nextPhone, nextName);
 
   const list = await getReservationsForDate(nextDate, current.venue_id);
   return list.find((r) => r.id === id) ?? null;
@@ -424,8 +631,12 @@ export async function updateRoom(
     [
       id,
       patch.name?.trim() || row.name,
-      patch.width ?? row.width,
-      patch.height ?? row.height,
+      Math.round(
+        Math.min(2400, Math.max(400, Number(patch.width ?? row.width) || 900)),
+      ),
+      Math.round(
+        Math.min(1800, Math.max(320, Number(patch.height ?? row.height) || 640)),
+      ),
     ],
   );
   return rows[0] ?? null;
@@ -473,9 +684,9 @@ export async function createTable(input: {
   const rows = await sql<TableRow>(
     `insert into dining_tables (
        room_id, label, x, y, width, height, seats, min_seats,
-       shape, size_preset, height_preset
+       shape, size_preset, height_preset, orientation
      )
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
      returning *`,
     [
       input.room_id,
@@ -489,30 +700,11 @@ export async function createTable(input: {
       presets.shape,
       presets.size_preset,
       presets.height_preset,
+      presets.orientation,
     ],
   );
 
-  const table = normalizeTableRow(rows[0]);
-  const roomRows = await sql<{ venue_id: string }>(
-    "select venue_id from rooms where id = $1",
-    [table.room_id],
-  );
-  const venueId = await resolveVenueId(roomRows[0]?.venue_id);
-  const combo = await sql<{ id: string }>(
-    `insert into table_combinations (name, min_pax, max_pax, priority, venue_id)
-     values ($1, $2, $3, $4, $5)
-     returning id`,
-    [`Mesa ${table.label}`, table.min_seats, table.seats, 100, venueId],
-  );
-  if (combo[0]) {
-    await sql(
-      `insert into table_combination_members (combination_id, table_id)
-       values ($1, $2)`,
-      [combo[0].id, table.id],
-    );
-  }
-
-  return table;
+  return normalizeTableRow(rows[0]);
 }
 
 export async function updateTable(
@@ -530,6 +722,7 @@ export async function updateTable(
       | "shape"
       | "size_preset"
       | "height_preset"
+      | "orientation"
       | "room_id"
     >
   >,
@@ -540,10 +733,27 @@ export async function updateTable(
   );
   if (current.length === 0) return null;
   const row = normalizeTableRow(current[0]);
+  const nextLabel = patch.label?.trim() || row.label;
+  if (nextLabel !== row.label) {
+    const duplicates = await sql<{ id: string }>(
+      `select t.id
+       from dining_tables t
+       join rooms r on r.id = t.room_id
+       where r.venue_id = (select venue_id from rooms where id = $1)
+         and t.label = $2
+         and t.id <> $3
+       limit 1`,
+      [row.room_id, nextLabel, id],
+    );
+    if (duplicates.length > 0) {
+      throw new Error(`El número ${nextLabel} ya lo tiene otra mesa`);
+    }
+  }
   const next = withPresetDimensions({
     size_preset: patch.size_preset ?? row.size_preset,
     height_preset: patch.height_preset ?? row.height_preset,
     shape: patch.shape ?? row.shape,
+    orientation: patch.orientation ?? row.orientation,
     min_seats: patch.min_seats ?? row.min_seats,
     seats: patch.seats ?? row.seats,
   });
@@ -559,13 +769,14 @@ export async function updateTable(
       min_seats = $9,
       shape = $10,
       size_preset = $11,
-      height_preset = $12
+      height_preset = $12,
+      orientation = $13
      where id = $1
      returning *`,
     [
       id,
       patch.room_id ?? row.room_id,
-      patch.label?.trim() || row.label,
+      nextLabel,
       patch.x ?? row.x,
       patch.y ?? row.y,
       next.width,
@@ -575,6 +786,7 @@ export async function updateTable(
       next.shape,
       next.size_preset,
       next.height_preset,
+      next.orientation,
     ],
   );
   return rows[0] ? normalizeTableRow(rows[0]) : null;
@@ -588,6 +800,106 @@ export async function deleteTable(id: string): Promise<boolean> {
   return rows.length > 0;
 }
 
+type FixtureRow = {
+  id: string;
+  room_id: string;
+  kind: string;
+  text: string | null;
+  x: number | string;
+  y: number | string;
+  width: number | string;
+  height: number | string;
+};
+
+const FIXTURE_DEFAULTS: Record<
+  FloorFixtureKind,
+  { width: number; height: number; text: string }
+> = {
+  wall: { width: 110, height: 8, text: "" },
+  column: { width: 14, height: 14, text: "" },
+  label: { width: 140, height: 36, text: "Texto" },
+};
+
+function normalizeFixtureRow(row: FixtureRow): FloorFixture {
+  const kind = (["wall", "column", "label"].includes(row.kind)
+    ? row.kind
+    : "wall") as FloorFixtureKind;
+  return {
+    id: String(row.id),
+    room_id: String(row.room_id),
+    kind,
+    text: row.text ?? "",
+    x: Number(row.x),
+    y: Number(row.y),
+    width: Number(row.width),
+    height: Number(row.height),
+  };
+}
+
+export async function createFloorFixture(input: {
+  room_id: string;
+  kind: FloorFixtureKind;
+  x?: number;
+  y?: number;
+  text?: string;
+}): Promise<FloorFixture> {
+  const defaults = FIXTURE_DEFAULTS[input.kind] ?? FIXTURE_DEFAULTS.wall;
+  const rows = await sql<FixtureRow>(
+    `insert into floor_fixtures (room_id, kind, text, x, y, width, height)
+     values ($1, $2, $3, $4, $5, $6, $7)
+     returning *`,
+    [
+      input.room_id,
+      input.kind,
+      input.text?.trim() || defaults.text,
+      input.x ?? 48,
+      input.y ?? 48,
+      defaults.width,
+      defaults.height,
+    ],
+  );
+  return normalizeFixtureRow(rows[0]);
+}
+
+export async function updateFloorFixture(
+  id: string,
+  patch: Partial<Pick<FloorFixture, "text" | "x" | "y" | "width" | "height">>,
+): Promise<FloorFixture | null> {
+  const current = await sql<FixtureRow>(
+    "select * from floor_fixtures where id = $1",
+    [id],
+  );
+  if (current.length === 0) return null;
+  const row = normalizeFixtureRow(current[0]);
+  const rows = await sql<FixtureRow>(
+    `update floor_fixtures set
+      text = $2,
+      x = $3,
+      y = $4,
+      width = $5,
+      height = $6
+     where id = $1
+     returning *`,
+    [
+      id,
+      patch.text ?? row.text,
+      patch.x ?? row.x,
+      patch.y ?? row.y,
+      patch.width ?? row.width,
+      patch.height ?? row.height,
+    ],
+  );
+  return rows[0] ? normalizeFixtureRow(rows[0]) : null;
+}
+
+export async function deleteFloorFixture(id: string): Promise<boolean> {
+  const rows = await sql<{ id: string }>(
+    "delete from floor_fixtures where id = $1 returning id",
+    [id],
+  );
+  return rows.length > 0;
+}
+
 export async function createCombination(input: {
   name: string;
   min_pax: number;
@@ -596,7 +908,36 @@ export async function createCombination(input: {
   priority?: number;
   venue_id?: string | null;
 }): Promise<TableCombination> {
+  if (input.table_ids.length < 2) {
+    throw new Error("Una combinación necesita al menos dos mesas");
+  }
   const venueId = await resolveVenueId(input.venue_id);
+  const wanted = [...new Set(input.table_ids)].sort();
+  const members = await sql<{
+    combination_id: string;
+    table_id: string;
+  }>(
+    `select m.combination_id, m.table_id
+     from table_combination_members m
+     join table_combinations c on c.id = m.combination_id
+     where c.venue_id = $1`,
+    [venueId],
+  );
+  const byCombo = new Map<string, string[]>();
+  for (const member of members) {
+    const ids = byCombo.get(member.combination_id) ?? [];
+    ids.push(member.table_id);
+    byCombo.set(member.combination_id, ids);
+  }
+  for (const ids of byCombo.values()) {
+    const current = [...new Set(ids)].sort();
+    if (
+      current.length === wanted.length &&
+      current.every((id, index) => id === wanted[index])
+    ) {
+      throw new Error("Ya existe");
+    }
+  }
   const rows = await sql<CombinationRow>(
     `insert into table_combinations (name, min_pax, max_pax, priority, venue_id)
      values ($1, $2, $3, $4, $5)
@@ -626,6 +967,181 @@ export async function deleteCombination(id: string): Promise<boolean> {
     [id],
   );
   return rows.length > 0;
+}
+
+export async function joinTablesForDate(input: {
+  date: string;
+  tableIds: string[];
+  venueId?: string | null;
+}): Promise<void> {
+  const layoutDate = input.date.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(layoutDate)) {
+    throw new Error("Fecha no válida");
+  }
+  const requested = [...new Set(input.tableIds)];
+  if (requested.length < 2) {
+    throw new Error("Selecciona al menos dos mesas");
+  }
+
+  const requestedPlaceholders = requested
+    .map((_, index) => `$${index + 1}`)
+    .join(", ");
+  const selectedRows = await sql<TableRow>(
+    `select * from dining_tables where id in (${requestedPlaceholders})`,
+    requested,
+  );
+  if (selectedRows.length < 2) {
+    throw new Error("Selecciona al menos dos mesas");
+  }
+  const roomIds = new Set(selectedRows.map((row) => row.room_id));
+  if (roomIds.size > 1) {
+    throw new Error("Las mesas tienen que estar en el mismo salón");
+  }
+
+  const rooms = await sql<RoomRow>("select * from rooms where id = $1", [
+    selectedRows[0].room_id,
+  ]);
+  const room = rooms[0];
+  if (!room) throw new Error("Salón no encontrado");
+  await resolveVenueId(input.venueId ?? room.venue_id);
+
+  const existing = await sql<DailyLayoutRow>(
+    `select table_id, x, y, group_id::text as group_id
+     from daily_table_layouts
+     where layout_date = $1 and table_id in (${requested
+       .map((_, index) => `$${index + 2}`)
+       .join(", ")})`,
+    [layoutDate, ...requested],
+  );
+  const groupIds = [...new Set(existing.map((row) => row.group_id))];
+  let grouped: DailyLayoutRow[] = [];
+  if (groupIds.length > 0) {
+    grouped = await sql<DailyLayoutRow>(
+      `select table_id, x, y, group_id::text as group_id
+       from daily_table_layouts
+       where layout_date = $1 and group_id in (${groupIds
+         .map((_, index) => `$${index + 2}`)
+         .join(", ")})`,
+      [layoutDate, ...groupIds],
+    );
+  }
+
+  const allIds = [
+    ...new Set([...requested, ...grouped.map((row) => row.table_id)]),
+  ];
+  const allRows =
+    allIds.length === selectedRows.length
+      ? selectedRows
+      : await sql<TableRow>(
+          `select * from dining_tables where id in (${allIds
+            .map((_, index) => `$${index + 1}`)
+            .join(", ")})`,
+          allIds,
+        );
+  const dailyPos = new Map<string, { x: number; y: number }>();
+  for (const row of [...existing, ...grouped]) {
+    dailyPos.set(row.table_id, { x: Number(row.x), y: Number(row.y) });
+  }
+
+  const placed = allRows.map((row) => {
+    const table = normalizeTableRow(row);
+    const daily = dailyPos.get(table.id);
+    return {
+      ...table,
+      x: daily?.x ?? table.x,
+      y: daily?.y ?? table.y,
+    };
+  });
+  const positions = arrangeJoined(placed, {
+    width: Number(room.width),
+    height: Number(room.height),
+  });
+  const groupId = crypto.randomUUID();
+  for (const position of positions) {
+    await sql(
+      `insert into daily_table_layouts (layout_date, table_id, x, y, group_id)
+       values ($1, $2, $3, $4, $5)
+       on conflict (layout_date, table_id)
+       do update set x = excluded.x, y = excluded.y, group_id = excluded.group_id`,
+      [layoutDate, position.id, position.x, position.y, groupId],
+    );
+  }
+}
+
+export async function splitTablesForDate(
+  date: string,
+  tableIds: string[],
+): Promise<void> {
+  const layoutDate = date.slice(0, 10);
+  const requested = [...new Set(tableIds)];
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(layoutDate) || requested.length === 0) return;
+
+  const groups = await sql<{ group_id: string }>(
+    `select distinct group_id::text as group_id
+     from daily_table_layouts
+     where layout_date = $1 and table_id in (${requested
+       .map((_, index) => `$${index + 2}`)
+       .join(", ")})`,
+    [layoutDate, ...requested],
+  );
+  if (groups.length === 0) return;
+
+  await sql(
+    `delete from daily_table_layouts
+     where layout_date = $1 and group_id in (${groups
+       .map((_, index) => `$${index + 2}`)
+       .join(", ")})`,
+    [layoutDate, ...groups.map((group) => group.group_id)],
+  );
+}
+
+export async function placeJoinedTablesForDate(input: {
+  date: string;
+  groupId: string;
+  tables: Array<{
+    id: string;
+    x: number;
+    y: number;
+    orientation: "horizontal" | "vertical" | null;
+  }>;
+}): Promise<void> {
+  const layoutDate = input.date.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(layoutDate)) {
+    throw new Error("Fecha no válida");
+  }
+  if (!/^[0-9a-f-]{36}$/i.test(input.groupId)) {
+    throw new Error("Ese grupo no está junto hoy");
+  }
+  const rows = await sql<{ table_id: string }>(
+    `select table_id
+     from daily_table_layouts
+     where layout_date = $1 and group_id = $2`,
+    [layoutDate, input.groupId],
+  );
+  const allowed = new Set(rows.map((row) => row.table_id));
+  const sent = new Set(input.tables.map((table) => table.id));
+  if (
+    allowed.size < 2 ||
+    allowed.size !== sent.size ||
+    [...allowed].some((id) => !sent.has(id))
+  ) {
+    throw new Error("Ese grupo no está junto hoy");
+  }
+  for (const table of input.tables) {
+    if (!Number.isFinite(table.x) || !Number.isFinite(table.y)) {
+      throw new Error("La posición no es válida");
+    }
+    const orientation =
+      table.orientation === "vertical" || table.orientation === "horizontal"
+        ? table.orientation
+        : null;
+    await sql(
+      `update daily_table_layouts
+       set x = $3, y = $4, orientation = $5
+       where layout_date = $1 and table_id = $2 and group_id = $6`,
+      [layoutDate, table.id, table.x, table.y, orientation, input.groupId],
+    );
+  }
 }
 
 export async function joinTablesAsCombination(

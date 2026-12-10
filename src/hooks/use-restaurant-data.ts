@@ -47,9 +47,10 @@ export function useRestaurantData() {
         const venueQuery = nextVenueId
           ? `&venue=${encodeURIComponent(nextVenueId)}`
           : "";
-        const floorUrl = nextVenueId
-          ? `/api/floor?venue=${encodeURIComponent(nextVenueId)}`
-          : "/api/floor";
+        const floorParams = new URLSearchParams();
+        if (nextVenueId) floorParams.set("venue", nextVenueId);
+        if (nextDate) floorParams.set("date", nextDate);
+        const floorUrl = `/api/floor?${floorParams.toString()}`;
         const [floorRes, reservationRes] = await Promise.all([
           fetch(floorUrl),
           fetch(

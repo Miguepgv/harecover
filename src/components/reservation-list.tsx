@@ -4,10 +4,10 @@ import { useMemo, useState } from "react";
 import {
   ArrowDownAZ,
   ArrowUpAZ,
-  CheckCircle2,
   Phone,
   Users,
 } from "lucide-react";
+import { ReservationActions } from "@/components/reservation-actions";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -19,36 +19,62 @@ import {
 } from "@/components/ui/select";
 import { STATUS_LABEL, statusTone } from "@/lib/status";
 import type { Reservation, ReservationStatus } from "@/lib/types";
-import { formatTimeDisplay } from "@/lib/time";
+import { formatTimeDisplay, shiftForTime, shiftLabel, type ServiceShift } from "@/lib/time";
 import { cn } from "@/lib/utils";
 
 type SortKey = "time" | "name" | "pax" | "table";
 type SortDir = "asc" | "desc";
 
+function statusRank(status: ReservationStatus) {
+  switch (status) {
+    case "confirmed":
+      return 0;
+    case "arrived":
+      return 1;
+    case "completed":
+      return 2;
+    case "cancelled":
+      return 3;
+    default:
+      return 4;
+  }
+}
+
+const SECTION_LABEL = [
+  "Pendientes de llegar",
+  "Sentadas",
+  "Se han ido",
+  "Canceladas",
+  "No show",
+];
+
 export function ReservationList({
   reservations,
   onRefresh,
   onEdit,
+  shift,
 }: {
   reservations: Reservation[];
   onRefresh: () => Promise<void>;
   onEdit: (reservation: Reservation) => void;
+  shift?: ServiceShift;
 }) {
   const [query, setQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState<string>("active");
+  const [statusFilter, setStatusFilter] = useState<string>("all");
   const [sortKey, setSortKey] = useState<SortKey>("time");
   const [sortDir, setSortDir] = useState<SortDir>("asc");
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [openId, setOpenId] = useState<string | null>(null);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     let list = [...reservations];
 
-    if (statusFilter === "active") {
-      list = list.filter(
-        (r) => r.status === "confirmed" || r.status === "arrived",
-      );
-    } else if (statusFilter !== "all") {
+    if (shift) {
+      list = list.filter((r) => shiftForTime(r.reservation_time) === shift);
+    }
+
+    if (statusFilter !== "all") {
       list = list.filter((r) => r.status === statusFilter);
     }
 
@@ -58,6 +84,7 @@ export function ReservationList({
           r.guest_name,
           r.phone ?? "",
           r.notes ?? "",
+          r.booked_by ?? "",
           r.table_labels.join(" "),
           String(r.pax),
         ]
@@ -68,6 +95,8 @@ export function ReservationList({
     }
 
     list.sort((a, b) => {
+      const group = statusRank(a.status) - statusRank(b.status);
+      if (group !== 0) return group;
       let cmp = 0;
       if (sortKey === "name") {
         cmp = a.guest_name.localeCompare(b.guest_name, "es");
@@ -86,7 +115,7 @@ export function ReservationList({
     });
 
     return list;
-  }, [reservations, query, statusFilter, sortKey, sortDir]);
+  }, [reservations, query, statusFilter, sortKey, sortDir, shift]);
 
   async function setStatus(id: string, status: ReservationStatus) {
     setBusyId(id);
@@ -113,6 +142,11 @@ export function ReservationList({
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
+      {shift && (
+        <p className="text-sm font-medium text-[var(--ink)]">
+          Turno de {shiftLabel(shift).toLowerCase()}. El día llega hasta las 17:00 y la noche empieza a esa hora.
+        </p>
+      )}
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
         <Input
           value={query}
@@ -125,23 +159,24 @@ export function ReservationList({
             <SelectValue placeholder="Estado" />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value="active">Activas del día</SelectItem>
-            <SelectItem value="all">Todas</SelectItem>
-            <SelectItem value="confirmed">Confirmadas</SelectItem>
-            <SelectItem value="arrived">Han llegado</SelectItem>
-            <SelectItem value="completed">Terminadas</SelectItem>
+            <SelectItem value="all">Todo el turno</SelectItem>
+            <SelectItem value="confirmed">Pendientes</SelectItem>
+            <SelectItem value="arrived">Sentadas</SelectItem>
+            <SelectItem value="completed">Se han ido</SelectItem>
             <SelectItem value="cancelled">Canceladas</SelectItem>
+            <SelectItem value="no_show">No show</SelectItem>
           </SelectContent>
         </Select>
       </div>
 
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-sm text-muted-foreground">Ordenar por</span>
         {(
           [
             ["time", "Hora"],
             ["name", "Nombre"],
-            ["pax", "Pax"],
-            ["table", "Mesa"],
+            ["table", "Nº de mesa"],
+            ["pax", "Comensales"],
           ] as const
         ).map(([key, label]) => (
           <Button
@@ -168,15 +203,30 @@ export function ReservationList({
             No hay reservas con estos filtros.
           </div>
         ) : (
-          filtered.map((reservation) => {
+          filtered.map((reservation, index) => {
             const tone = statusTone(reservation.status);
+            const rank = statusRank(reservation.status);
+            const showSection =
+              statusFilter === "all" &&
+              (index === 0 || statusRank(filtered[index - 1].status) !== rank);
             return (
+              <div key={reservation.id} className="space-y-2">
+              {showSection && (
+                <h3 className="px-1 pt-2 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                  {SECTION_LABEL[rank]}
+                </h3>
+              )}
               <article
-                key={reservation.id}
+                onClick={() =>
+                  setOpenId((current) =>
+                    current === reservation.id ? null : reservation.id,
+                  )
+                }
                 className={cn(
-                  "rounded-2xl border p-3 shadow-sm transition sm:p-4",
+                  "cursor-pointer rounded-2xl border p-3 shadow-sm transition sm:p-4",
                   tone.fill,
                   tone.border,
+                  openId === reservation.id && "ring-2 ring-[var(--brand)]",
                 )}
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -214,64 +264,31 @@ export function ReservationList({
                           {reservation.phone}
                         </span>
                       )}
+                      {reservation.booked_by && (
+                        <span>Apunta {reservation.booked_by}</span>
+                      )}
                     </div>
                     {reservation.notes && (
                       <p className="text-sm opacity-80">{reservation.notes}</p>
                     )}
                   </div>
 
-                  <div className="flex flex-wrap gap-2">
-                    {reservation.status === "confirmed" && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        onClick={() =>
-                          void setStatus(reservation.id, "arrived")
-                        }
-                        disabled={busyId === reservation.id}
-                        className="gap-1"
-                      >
-                        <CheckCircle2 className="size-4" />
-                        Ha llegado
-                      </Button>
-                    )}
-                    {reservation.status === "arrived" && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="secondary"
-                        onClick={() =>
-                          void setStatus(reservation.id, "completed")
-                        }
-                        disabled={busyId === reservation.id}
-                      >
-                        Terminar
-                      </Button>
-                    )}
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      onClick={() => onEdit(reservation)}
+                  {openId === reservation.id && (
+                    <div
+                      className="flex flex-wrap gap-2"
+                      onClick={(event) => event.stopPropagation()}
                     >
-                      Editar
-                    </Button>
-                    {reservation.status !== "cancelled" && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        onClick={() =>
-                          void setStatus(reservation.id, "cancelled")
-                        }
-                        disabled={busyId === reservation.id}
-                      >
-                        Cancelar
-                      </Button>
-                    )}
-                  </div>
+                      <ReservationActions
+                        reservation={reservation}
+                        busy={busyId === reservation.id}
+                        onStatus={(id, status) => void setStatus(id, status)}
+                        onEdit={onEdit}
+                      />
+                    </div>
+                  )}
                 </div>
               </article>
+              </div>
             );
           })
         )}
