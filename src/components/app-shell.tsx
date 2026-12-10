@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CalendarDays, LayoutGrid, List, Settings, Settings2, X } from "lucide-react";
+import { BarGate } from "@/components/bar-gate";
 import { FloorPlan } from "@/components/floor-plan";
 import { ReservationForm } from "@/components/reservation-form";
 import { ReservationList } from "@/components/reservation-list";
@@ -26,7 +27,8 @@ export function AppShell() {
     setDate,
     venueId,
     setVenueId,
-    venues,
+    venueReady,
+    leaveVenue,
     floor,
     reservations,
     loading,
@@ -46,6 +48,23 @@ export function AppShell() {
     );
   }
   const [shift, setShift] = useState<ServiceShift>("night");
+
+  useEffect(() => {
+    setChosenTableIds([]);
+    setEditing(null);
+  }, [venueId]);
+
+  if (!venueReady) {
+    return (
+      <div className="flex min-h-dvh items-center justify-center text-sm text-muted-foreground">
+        Cargando...
+      </div>
+    );
+  }
+
+  if (!venueId) {
+    return <BarGate onEnter={setVenueId} />;
+  }
 
   function toggleComboTable(id: string) {
     setComboTables((prev) =>
@@ -141,24 +160,13 @@ export function AppShell() {
               Harecover
             </p>
             <p className="text-sm text-muted-foreground">
-              Reservas y plano del salón
+              {floor?.venue.name ?? "Reservas y plano del salón"}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            {venues.length > 0 && (
-              <select
-                value={venueId ?? floor?.venue.id ?? ""}
-                onChange={(e) => setVenueId(e.target.value)}
-                className="h-9 rounded-full border border-[var(--line)] bg-white px-3 text-sm"
-                aria-label="Bar"
-              >
-                {venues.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.name}
-                  </option>
-                ))}
-              </select>
-            )}
+            <Button type="button" variant="outline" onClick={leaveVenue}>
+              Cambiar de bar
+            </Button>
             <div className="flex overflow-hidden rounded-full border border-[var(--line)] bg-white text-sm">
               <button
                 type="button"

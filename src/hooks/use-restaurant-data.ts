@@ -9,11 +9,10 @@ import type {
 } from "@/lib/types";
 import { todayISODate } from "@/lib/time";
 
-const VENUE_STORAGE_KEY = "harecover_venue_id";
-
 export function useRestaurantData() {
   const [date, setDate] = useState(todayISODate);
   const [venueId, setVenueIdState] = useState<string | null>(null);
+  const [venueReady, setVenueReady] = useState(false);
   const [venues, setVenues] = useState<Venue[]>([]);
   const [floor, setFloor] = useState<FloorState | null>(null);
   const [reservations, setReservations] = useState<Reservation[]>([]);
@@ -23,20 +22,43 @@ export function useRestaurantData() {
 
   const setVenueId = useCallback((id: string) => {
     setVenueIdState(id);
-    try {
-      localStorage.setItem(VENUE_STORAGE_KEY, id);
-    } catch {
-      /* ignore */
-    }
   }, []);
 
   useEffect(() => {
-    try {
-      const saved = localStorage.getItem(VENUE_STORAGE_KEY);
-      if (saved) setVenueIdState(saved);
-    } catch {
-      /* ignore */
-    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch("/api/auth/status");
+        const body = (await res.json()) as {
+          authenticated?: boolean;
+          venue?: { id?: string } | null;
+        };
+        if (!cancelled && body.authenticated && body.venue?.id) {
+          setVenueIdState(body.venue.id);
+        }
+      } catch {
+        /* the gate stays until a bar session exists */
+      } finally {
+        if (!cancelled) setVenueReady(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const leaveVenue = useCallback(() => {
+    void (async () => {
+      try {
+        await fetch("/api/auth/logout", { method: "POST" });
+      } catch {
+        /* ignore */
+      }
+      setVenueIdState(null);
+      setFloor(null);
+      setReservations([]);
+      setNeedsUnlock(false);
+    })();
   }, []);
 
   const refresh = useCallback(
@@ -60,6 +82,7 @@ export function useRestaurantData() {
 
         if (floorRes.status === 401 || reservationRes.status === 401) {
           setNeedsUnlock(true);
+          setVenueIdState(null);
           setFloor(null);
           setReservations([]);
           return;
@@ -99,14 +122,6 @@ export function useRestaurantData() {
         };
         setFloor(floorData);
         setVenues(floorData.venues ?? []);
-        if (!nextVenueId && floorData.venue?.id) {
-          setVenueIdState(floorData.venue.id);
-          try {
-            localStorage.setItem(VENUE_STORAGE_KEY, floorData.venue.id);
-          } catch {
-            /* ignore */
-          }
-        }
         setReservations(reservationData.reservations);
       } catch (err) {
         setError(err instanceof Error ? err.message : "Error de carga");
@@ -118,8 +133,13 @@ export function useRestaurantData() {
   );
 
   useEffect(() => {
+    if (!venueReady) return;
+    if (!venueId) {
+      setLoading(false);
+      return;
+    }
     void refresh(date, venueId);
-  }, [date, venueId, refresh]);
+  }, [date, venueId, refresh, venueReady]);
 
   const fetchSuggestions = useCallback(
     async (pax: number, time: string, preferredTableId?: string | null) => {
@@ -134,6 +154,9 @@ export function useRestaurantData() {
       const res = await fetch(`/api/reservations?${params.toString()}`);
       if (res.status === 401) {
         setNeedsUnlock(true);
+        setVenueIdState(null);
+        setFloor(null);
+        setReservations([]);
         return [] as CombinationSuggestion[];
       }
       if (!res.ok) return [] as CombinationSuggestion[];
@@ -150,6 +173,8 @@ export function useRestaurantData() {
     setDate,
     venueId,
     setVenueId,
+    venueReady,
+    leaveVenue,
     venues,
     floor,
     reservations,

@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Fraunces, Source_Sans_3 } from "next/font/google";
+import { PwaRegister } from "@/components/pwa-register";
 import "./globals.css";
 
 const display = Fraunces({
@@ -18,6 +19,12 @@ export const metadata: Metadata = {
   title: "Harecover — Gestión de reservas",
   description:
     "Harecover: gestiona reservas, plano del salón, combinaciones de mesas y llegada de clientes.",
+  applicationName: "Harecover",
+  appleWebApp: {
+    capable: true,
+    title: "Harecover",
+    statusBarStyle: "default",
+  },
 };
 
 export const viewport: Viewport = {
@@ -34,6 +41,7 @@ export default function RootLayout({
   return (
     <html lang="es">
       <body className={`${display.variable} ${sans.variable} antialiased`}>
+        <PwaRegister />
         {children}
       </body>
     </html>

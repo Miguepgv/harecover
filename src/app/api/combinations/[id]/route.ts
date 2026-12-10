@@ -1,5 +1,5 @@
-import { requireViewer, privateJson } from "@/lib/auth";
-import { deleteCombination } from "@/lib/data";
+import { privateJson, requireBar } from "@/lib/auth";
+import { belongsToVenue, deleteCombination } from "@/lib/data";
 import { sql } from "@/lib/db";
 
 export const runtime = "nodejs";
@@ -9,9 +9,12 @@ export async function PATCH(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const identity = await requireViewer(request);
+  const identity = await requireBar(request);
   if (identity instanceof Response) return identity;
   const { id } = await params;
+  if (!(await belongsToVenue("combination", id, identity.venueId))) {
+    return privateJson({ error: "Combinación no encontrada" }, { status: 404 });
+  }
   const body = await request.json();
   const rows = await sql(
     `update table_combinations set
@@ -39,9 +42,12 @@ export async function DELETE(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const identity = await requireViewer(request);
+  const identity = await requireBar(request);
   if (identity instanceof Response) return identity;
   const { id } = await params;
+  if (!(await belongsToVenue("combination", id, identity.venueId))) {
+    return privateJson({ error: "Combinación no encontrada" }, { status: 404 });
+  }
   const ok = await deleteCombination(id);
   if (!ok) {
     return privateJson({ error: "Combinación no encontrada" }, { status: 404 });

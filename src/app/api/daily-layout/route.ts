@@ -1,8 +1,9 @@
-import { requireViewer, privateJson } from "@/lib/auth";
+import { privateJson, requireBar } from "@/lib/auth";
 import {
   joinTablesForDate,
   placeJoinedTablesForDate,
   splitTablesForDate,
+  tablesBelongToVenue,
 } from "@/lib/data";
 
 export const runtime = "nodejs";
@@ -10,7 +11,7 @@ export const dynamic = "force-dynamic";
 
 export async function POST(request: Request) {
   try {
-    const identity = await requireViewer(request);
+    const identity = await requireBar(request);
     if (identity instanceof Response) return identity;
     const body = await request.json();
     const tableIds = Array.isArray(body.table_ids)
@@ -19,15 +20,21 @@ export async function POST(request: Request) {
     const date = typeof body.date === "string" ? body.date : "";
 
     if (body.action === "join") {
+      if (!(await tablesBelongToVenue(tableIds, identity.venueId))) {
+        return privateJson({ error: "Esas mesas no son de este bar" }, { status: 404 });
+      }
       await joinTablesForDate({
         date,
         tableIds,
-        venueId: body.venue_id,
+        venueId: identity.venueId,
       });
       return privateJson({ ok: true });
     }
 
     if (body.action === "split") {
+      if (!(await tablesBelongToVenue(tableIds, identity.venueId))) {
+        return privateJson({ error: "Esas mesas no son de este bar" }, { status: 404 });
+      }
       await splitTablesForDate(date, tableIds);
       return privateJson({ ok: true });
     }
@@ -54,6 +61,14 @@ export async function POST(request: Request) {
             },
           )
         : [];
+      if (
+        !(await tablesBelongToVenue(
+          tables.map((table: { id: string }) => table.id),
+          identity.venueId,
+        ))
+      ) {
+        return privateJson({ error: "Esas mesas no son de este bar" }, { status: 404 });
+      }
       await placeJoinedTablesForDate({ date, groupId, tables });
       return privateJson({ ok: true });
     }

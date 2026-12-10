@@ -1,5 +1,5 @@
-import { requireViewer, privateJson } from "@/lib/auth";
-import { createFloorFixture } from "@/lib/data";
+import { privateJson, requireBar } from "@/lib/auth";
+import { belongsToVenue, createFloorFixture } from "@/lib/data";
 import type { FloorFixtureKind } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -9,11 +9,14 @@ const KINDS = new Set<FloorFixtureKind>(["wall", "column", "label"]);
 
 export async function POST(request: Request) {
   try {
-    const identity = await requireViewer(request);
+    const identity = await requireBar(request);
     if (identity instanceof Response) return identity;
     const body = await request.json();
     if (!body.room_id || !KINDS.has(body.kind)) {
       return privateJson({ error: "Datos incompletos" }, { status: 400 });
+    }
+    if (!(await belongsToVenue("room", body.room_id, identity.venueId))) {
+      return privateJson({ error: "Salón no encontrado" }, { status: 404 });
     }
     const fixture = await createFloorFixture({
       room_id: body.room_id,

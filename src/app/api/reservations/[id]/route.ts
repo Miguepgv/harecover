@@ -1,5 +1,10 @@
-import { requireViewer, privateJson } from "@/lib/auth";
-import { deleteReservation, updateReservation } from "@/lib/data";
+import { privateJson, requireBar } from "@/lib/auth";
+import {
+  belongsToVenue,
+  deleteReservation,
+  tablesBelongToVenue,
+  updateReservation,
+} from "@/lib/data";
 import { isQuarterHour } from "@/lib/time";
 
 export const runtime = "nodejs";
@@ -9,9 +14,12 @@ export async function PATCH(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const identity = await requireViewer(request);
+  const identity = await requireBar(request);
   if (identity instanceof Response) return identity;
   const { id } = await params;
+  if (!(await belongsToVenue("reservation", id, identity.venueId))) {
+    return privateJson({ error: "Reserva no encontrada" }, { status: 404 });
+  }
   const body = await request.json();
   if (
     body.reservation_time != null &&
@@ -21,6 +29,22 @@ export async function PATCH(
       { error: "La hora tiene que ser en punto, y cuarto, y media o menos cuarto" },
       { status: 400 },
     );
+  }
+  const tableIds = Array.isArray(body.table_ids)
+    ? body.table_ids.filter((tableId: unknown) => typeof tableId === "string")
+    : [];
+  if (
+    tableIds.length > 0 &&
+    !(await tablesBelongToVenue(tableIds, identity.venueId))
+  ) {
+    return privateJson({ error: "Esas mesas no son de este bar" }, { status: 400 });
+  }
+  if (
+    typeof body.preferred_table_id === "string" &&
+    body.preferred_table_id &&
+    !(await tablesBelongToVenue([body.preferred_table_id], identity.venueId))
+  ) {
+    return privateJson({ error: "Esa mesa no es de este bar" }, { status: 400 });
   }
   const reservation = await updateReservation(id, body);
   if (!reservation) {
@@ -33,9 +57,12 @@ export async function DELETE(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
-  const identity = await requireViewer(request);
+  const identity = await requireBar(request);
   if (identity instanceof Response) return identity;
   const { id } = await params;
+  if (!(await belongsToVenue("reservation", id, identity.venueId))) {
+    return privateJson({ error: "Reserva no encontrada" }, { status: 404 });
+  }
   const ok = await deleteReservation(id);
   if (!ok) {
     return privateJson({ error: "Reserva no encontrada" }, { status: 404 });

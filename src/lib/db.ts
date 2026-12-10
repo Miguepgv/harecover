@@ -92,7 +92,7 @@ async function ensureRemoteSchema(): Promise<void> {
     // Guarantee default venue even if 002 was applied without the insert
     await client.query(`
       insert into venues (id, name, slug)
-      values ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1', 'Harecover', 'harecover')
+      values ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1', 'La Liebre', 'harecover')
       on conflict (slug) do nothing
     `);
 
@@ -165,7 +165,7 @@ async function seedIfEmpty(db: PGlite) {
 
   await db.exec(`
     insert into venues (id, name, slug)
-    values ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1', 'Harecover', 'harecover')
+    values ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1', 'La Liebre', 'harecover')
     on conflict (slug) do nothing;
   `);
 }

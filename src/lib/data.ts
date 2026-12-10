@@ -1,4 +1,5 @@
 import { sql } from "@/lib/db";
+import { cleanPassword, hashPassword, verifyPassword } from "@/lib/password";
 import { phoneKey } from "@/lib/phone";
 import { pickBestCombination, suggestCombinations } from "@/lib/suggestions";
 import {
@@ -29,7 +30,10 @@ type VenueRow = {
   id: string;
   name: string;
   slug: string;
+  password_hash?: string | null;
 };
+
+export type VenueGate = Venue & { has_password: boolean };
 
 type RoomRow = {
   id: string;
@@ -92,7 +96,7 @@ export async function listVenues(): Promise<Venue[]> {
   if (rows.length > 0) return rows;
   const created = await sql<VenueRow>(
     `insert into venues (id, name, slug)
-     values ($1, 'Harecover', 'harecover')
+     values ($1, 'La Liebre', 'harecover')
      on conflict (slug) do update set name = excluded.name
      returning id, name, slug`,
     [DEFAULT_VENUE_ID],
@@ -100,10 +104,169 @@ export async function listVenues(): Promise<Venue[]> {
   return created;
 }
 
+export async function listVenueGates(): Promise<VenueGate[]> {
+  await listVenues();
+  const rows = await sql<VenueRow & { password_hash: string | null }>(
+    "select id, name, slug, password_hash from venues order by name asc",
+  );
+  return rows.map((row) => ({
+    id: row.id,
+    name: row.name,
+    slug: row.slug,
+    has_password: Boolean(row.password_hash),
+  }));
+}
+
+export async function getVenue(id: string): Promise<Venue | null> {
+  const rows = await sql<VenueRow>(
+    "select id, name, slug from venues where id = $1",
+    [id],
+  );
+  return rows[0] ?? null;
+}
+
+export async function openVenue(
+  venueId: string,
+  password: string,
+): Promise<Venue> {
+  const secret = cleanPassword(password);
+  const rows = await sql<VenueRow & { password_hash: string | null }>(
+    "select id, name, slug, password_hash from venues where id = $1",
+    [venueId],
+  );
+  const row = rows[0];
+  if (!row) throw new Error("Ese bar no existe");
+  if (!row.password_hash) {
+    const hash = await hashPassword(secret);
+    const updated = await sql<VenueRow>(
+      `update venues set password_hash = $2
+       where id = $1 and password_hash is null
+       returning id, name, slug`,
+      [row.id, hash],
+    );
+    if (updated[0]) return updated[0];
+    const again = await sql<VenueRow & { password_hash: string | null }>(
+      "select id, name, slug, password_hash from venues where id = $1",
+      [row.id],
+    );
+    const current = again[0];
+    if (
+      !current?.password_hash ||
+      !(await verifyPassword(secret, current.password_hash))
+    ) {
+      throw new Error("Contraseña incorrecta");
+    }
+    return { id: current.id, name: current.name, slug: current.slug };
+  }
+  if (!(await verifyPassword(secret, row.password_hash))) {
+    throw new Error("Contraseña incorrecta");
+  }
+  return { id: row.id, name: row.name, slug: row.slug };
+}
+
+export async function belongsToVenue(
+  kind: "reservation" | "room" | "combination" | "table" | "fixture",
+  id: string,
+  venueId: string,
+): Promise<boolean> {
+  if (kind === "reservation") {
+    const rows = await sql(
+      "select 1 from reservations where id = $1 and venue_id = $2",
+      [id, venueId],
+    );
+    return rows.length > 0;
+  }
+  if (kind === "room") {
+    const rows = await sql(
+      "select 1 from rooms where id = $1 and venue_id = $2",
+      [id, venueId],
+    );
+    return rows.length > 0;
+  }
+  if (kind === "combination") {
+    const rows = await sql(
+      "select 1 from table_combinations where id = $1 and venue_id = $2",
+      [id, venueId],
+    );
+    return rows.length > 0;
+  }
+  if (kind === "table") {
+    const rows = await sql(
+      `select 1 from dining_tables t
+       join rooms r on r.id = t.room_id
+       where t.id = $1 and r.venue_id = $2`,
+      [id, venueId],
+    );
+    return rows.length > 0;
+  }
+  const rows = await sql(
+    `select 1 from floor_fixtures f
+     join rooms r on r.id = f.room_id
+     where f.id = $1 and r.venue_id = $2`,
+    [id, venueId],
+  );
+  return rows.length > 0;
+}
+
+export async function tablesBelongToVenue(
+  ids: string[],
+  venueId: string,
+): Promise<boolean> {
+  const unique = [...new Set(ids.filter((id) => typeof id === "string" && id))];
+  if (unique.length === 0) return true;
+  const rows = await sql<{ id: string }>(
+    `select t.id::text as id
+     from dining_tables t
+     join rooms r on r.id = t.room_id
+     where r.venue_id = $1 and t.id = any($2::uuid[])`,
+    [venueId, unique],
+  );
+  return rows.length === unique.length;
+}
+
 export async function resolveVenueId(venueId?: string | null): Promise<string> {
   const venues = await listVenues();
   if (venueId && venues.some((v) => v.id === venueId)) return venueId;
   return venues[0]?.id ?? DEFAULT_VENUE_ID;
+}
+
+function venueSlug(name: string) {
+  const base = name
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 40);
+  return base || "bar";
+}
+
+export async function createVenue(
+  name: string,
+  password: string,
+): Promise<Venue> {
+  const clean = name.trim();
+  if (!clean) throw new Error("Escribe el nombre del bar");
+  if (clean.length > 80) throw new Error("El nombre del bar es demasiado largo");
+  const secret = cleanPassword(password);
+  const venues = await listVenues();
+  if (venues.some((venue) => venue.name.toLowerCase() === clean.toLowerCase())) {
+    throw new Error("Ya hay un bar con ese nombre");
+  }
+  let slug = venueSlug(clean);
+  let suffix = 2;
+  while (venues.some((venue) => venue.slug === slug)) {
+    slug = `${venueSlug(clean).slice(0, 36)}-${suffix}`;
+    suffix += 1;
+  }
+  const hash = await hashPassword(secret);
+  const rows = await sql<VenueRow>(
+    `insert into venues (name, slug, password_hash)
+     values ($1, $2, $3)
+     returning id, name, slug`,
+    [clean, slug, hash],
+  );
+  return rows[0];
 }
 
 function mapDate(value: string | Date): string {

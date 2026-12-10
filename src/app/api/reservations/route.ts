@@ -1,8 +1,9 @@
-import { requireViewer, privateJson } from "@/lib/auth";
+import { privateJson, requireBar } from "@/lib/auth";
 import {
   createReservation,
   getFloorState,
   getReservationsForDate,
+  tablesBelongToVenue,
 } from "@/lib/data";
 import { suggestCombinations } from "@/lib/suggestions";
 import { isQuarterHour, todayISODate } from "@/lib/time";
@@ -12,21 +13,20 @@ export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
   try {
-    const identity = await requireViewer(request);
+    const identity = await requireBar(request);
     if (identity instanceof Response) return identity;
 
     const { searchParams } = new URL(request.url);
     const date = searchParams.get("date") || todayISODate();
-    const venueId = searchParams.get("venue");
     const suggest = searchParams.get("suggest");
     const pax = Number(searchParams.get("pax") || "0");
     const time = searchParams.get("time") || "20:00";
     const preferred = searchParams.get("preferred_table_id");
 
-    const reservations = await getReservationsForDate(date, venueId);
+    const reservations = await getReservationsForDate(date, identity.venueId);
 
     if (suggest === "1" && pax > 0) {
-      const floor = await getFloorState(venueId);
+      const floor = await getFloorState(identity.venueId);
       const suggestions = suggestCombinations({
         pax,
         combinations: floor.combinations,
@@ -56,7 +56,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   try {
-    const identity = await requireViewer(request);
+    const identity = await requireBar(request);
     if (identity instanceof Response) return identity;
 
     const body = await request.json();
@@ -79,6 +79,26 @@ export async function POST(request: Request) {
       );
     }
 
+    const tableIds = Array.isArray(body.table_ids)
+      ? body.table_ids.filter((id: unknown) => typeof id === "string")
+      : [];
+    if (
+      tableIds.length > 0 &&
+      !(await tablesBelongToVenue(tableIds, identity.venueId))
+    ) {
+      return privateJson(
+        { error: "Esas mesas no son de este bar" },
+        { status: 400 },
+      );
+    }
+    if (
+      typeof body.preferred_table_id === "string" &&
+      body.preferred_table_id &&
+      !(await tablesBelongToVenue([body.preferred_table_id], identity.venueId))
+    ) {
+      return privateJson({ error: "Esa mesa no es de este bar" }, { status: 400 });
+    }
+
     const reservation = await createReservation({
       reservation_date: body.reservation_date,
       reservation_time: body.reservation_time,
@@ -90,7 +110,7 @@ export async function POST(request: Request) {
       preferred_table_id: body.preferred_table_id,
       table_ids: body.table_ids,
       auto_assign: body.auto_assign === true,
-      venue_id: body.venue_id,
+      venue_id: identity.venueId,
     });
 
     return privateJson(reservation, { status: 201 });
