@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { phoneKey } from "@/lib/phone";
+import { turnGapMessage } from "@/lib/turn-gap";
 import { selectionFit, tablesForParty } from "@/lib/suggestions";
 import {
   formatTimeDisplay,
@@ -140,6 +141,7 @@ export function ReservationForm({
   serviceShift,
   onTimeChange,
   splitCards = false,
+  blockedTableIds = [],
 }: {
   date: string;
   tables: DiningTable[];
@@ -156,11 +158,13 @@ export function ReservationForm({
   onTimeChange?: (time: string) => void;
   /** En el móvil separa los datos, las mesas y deja el resumen detrás. */
   splitCards?: boolean;
+  blockedTableIds?: string[];
 }) {
   const [guestName, setGuestName] = useState(initial?.guest_name ?? "");
   const [time, setTime] = useState(initial?.reservation_time ?? "20:00");
   const [pax, setPax] = useState(initial?.pax ?? 2);
   const [phone, setPhone] = useState(initial?.phone ?? "");
+  const [email, setEmail] = useState(initial?.email ?? "");
   const [notes, setNotes] = useState(initial?.notes ?? "");
   const [bookedBy, setBookedBy] = useState(initial?.booked_by ?? "");
   const [preferredTableId, setPreferredTableId] = useState(
@@ -196,6 +200,7 @@ export function ReservationForm({
     const next = serviceShift === "day" ? "14:00" : "20:00";
     setTime(next);
     onTimeChange?.(next);
+    setError(gapFor(tableIds, next));
   }, [serviceShift, time, onTimeChange]);
 
   const shiftTables = useMemo(() => {
@@ -255,16 +260,49 @@ export function ReservationForm({
     sameTables(tableIds, combo.table_ids),
   );
 
+  function gapFor(ids: string[], at = time) {
+    return turnGapMessage({
+      reservations: reservations ?? [],
+      date,
+      time: at,
+      tableIds: ids,
+      ignoreId: initial?.id,
+    });
+  }
+
   function toggleTable(id: string) {
-    setTableIds((prev) =>
-      prev.includes(id) ? prev.filter((t) => t !== id) : [...prev, id],
-    );
+    if (tableIds.includes(id)) {
+      setTableIds((prev) => prev.filter((item) => item !== id));
+      return;
+    }
+    const gap = gapFor([id]);
+    if (gap) {
+      setError(gap);
+      return;
+    }
+    setError(null);
+    setTableIds((prev) => [...prev, id]);
+  }
+
+  function chooseTables(ids: string[]) {
+    const gap = gapFor(ids);
+    if (gap) {
+      setError(gap);
+      return;
+    }
+    setError(null);
+    setTableIds(ids);
   }
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if (tableIds.length === 0) {
       setError("Elige al menos una mesa. Sin mesa la reserva no sale en el plano.");
+      return;
+    }
+    const gap = gapFor(tableIds);
+    if (gap) {
+      setError(gap);
       return;
     }
     if (!fit.ok && acceptFitKey !== fitKey) {
@@ -281,6 +319,7 @@ export function ReservationForm({
         reservation_time: time,
         guest_name: guestName,
         phone,
+        email,
         pax,
         notes,
         booked_by: bookedBy,
@@ -306,6 +345,7 @@ export function ReservationForm({
         if (!initial) {
         setGuestName("");
         setPhone("");
+        setEmail("");
         setNotes("");
         setPax(2);
         setPreferredTableId("");
@@ -384,6 +424,17 @@ export function ReservationForm({
             <p className="text-sm text-muted-foreground">Cliente nuevo</p>
           )}
         </div>
+        <div className="grid gap-1.5 sm:col-span-2">
+          <Label htmlFor="email">Correo</Label>
+          <Input
+            id="email"
+            type="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder="Para escribirle al cliente"
+            autoComplete="email"
+          />
+        </div>
         <div className="grid gap-1.5">
           <Label htmlFor="time">Hora</Label>
           <QuarterTimeInput
@@ -392,6 +443,7 @@ export function ReservationForm({
             onChange={(value) => {
               setTime(value);
               onTimeChange?.(value);
+              setError(gapFor(tableIds, value));
             }}
           />
         </div>
@@ -443,9 +495,9 @@ export function ReservationForm({
         </Label>
         <p className="mb-2 text-xs text-muted-foreground">
           En verde, las que valen para ese número. En beige, las que ya tienen
-          una reserva en este turno. En naranja oscuro, las que ya tienen dos.
-          En verde más oscuro, las que están sentadas. En naranja claro, la que
-          eliges.
+          un turno. Si esa reserva está a menos de 2 horas, la mesa no se puede
+          coger. En naranja oscuro, las que ya tienen dos. En verde más oscuro,
+          las que están sentadas. En naranja claro, la que eliges.
         </p>
         {party.matching.length === 0 ? (
           <p className="mb-2 text-sm text-muted-foreground">
@@ -459,7 +511,7 @@ export function ReservationForm({
                 <button
                   key={combo.id}
                   type="button"
-                  onClick={() => setTableIds(combo.table_ids)}
+                  onClick={() => chooseTables(combo.table_ids)}
                   className={cn(
                     "rounded-lg border px-2.5 py-1.5 text-left text-sm",
                     chosen
@@ -484,15 +536,22 @@ export function ReservationForm({
             const doubled = count >= 2;
             const taken = count >= 1;
             const seated = shiftTables.seated.has(table.id);
+            const blocked = blockedTableIds.includes(table.id);
             return (
               <button
                 key={table.id}
                 type="button"
-                onClick={() => toggleTable(table.id)}
+                disabled={blocked}
+                onClick={() => {
+                  if (blocked) return;
+                  toggleTable(table.id);
+                }}
                 title={
-                  doubled
-                    ? `Mesa ${table.label}, ya tiene dos reservas en este turno`
-                    : undefined
+                  blocked
+                    ? `Mesa ${table.label} bloqueada este día`
+                    : doubled
+                      ? `Mesa ${table.label}, ya tiene dos reservas en este turno`
+                      : undefined
                 }
                 className={cn(
                   "rounded-full border px-3 py-1.5 text-sm transition",
@@ -512,11 +571,14 @@ export function ReservationForm({
                     taken &&
                     !seated &&
                     "border-[var(--status-confirmed-border)] bg-[var(--status-confirmed)] text-[var(--status-confirmed-text)]",
-                  !active &&
+                  blocked && "border-slate-500 bg-slate-200 text-slate-700",
+                  !blocked &&
+                    !active &&
                     !taken &&
                     useful &&
                     "border-emerald-700 bg-emerald-100 text-emerald-950",
-                  !active &&
+                  !blocked &&
+                    !active &&
                     !taken &&
                     !useful &&
                     "border-[var(--line)] bg-white hover:border-orange-400",

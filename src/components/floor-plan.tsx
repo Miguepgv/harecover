@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Link2,
   ListChecks,
+  Lock,
   Minus,
   Move,
   Plus,
@@ -37,6 +38,7 @@ import type {
 } from "@/lib/types";
 import { STATUS_LABEL, statusTone } from "@/lib/status";
 import { formatTimeDisplay, shiftForTime, type ServiceShift } from "@/lib/time";
+import { turnGapMessage } from "@/lib/turn-gap";
 import { dimensionsForPreset, withPresetDimensions } from "@/lib/table-presets";
 import { cn } from "@/lib/utils";
 
@@ -167,6 +169,9 @@ export function FloorPlan({
   onToggleReservationTable,
   onModifyReservation,
   shift,
+  blockedTableIds = [],
+  foreverBlockedIds = [],
+  bookingTime,
 }: {
   rooms: Room[];
   tables: DiningTable[];
@@ -184,11 +189,15 @@ export function FloorPlan({
   onToggleReservationTable?: (tableId: string) => void;
   onModifyReservation?: (reservation: Reservation) => void;
   shift?: ServiceShift;
+  blockedTableIds?: string[];
+  foreverBlockedIds?: string[];
+  bookingTime?: string;
 }) {
   const [activeRoomId, setActiveRoomId] = useState(rooms[0]?.id ?? "");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [multiSelect, setMultiSelect] = useState(false);
   const [layoutMode, setLayoutMode] = useState(false);
+  const [blockMode, setBlockMode] = useState(false);
   const [drag, setDrag] = useState<DragState | null>(null);
   const [localTables, setLocalTables] = useState(tables);
   const [localFixtures, setLocalFixtures] = useState(fixtures);
@@ -196,9 +205,22 @@ export function FloorPlan({
   const [newRoomName, setNewRoomName] = useState("");
   const [editingTableId, setEditingTableId] = useState<string | null>(null);
   const [actionTableId, setActionTableId] = useState<string | null>(null);
+  const [hourFilter, setHourFilter] = useState("all");
+  const [hoverReservationId, setHoverReservationId] = useState<string | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
   const [moving, setMoving] = useState<Reservation | null>(null);
   const [moveTableIds, setMoveTableIds] = useState<string[]>([]);
+
+  function gapOn(tableId: string) {
+    if (!bookingTime || !date) return null;
+    if (highlightTableIds?.includes(tableId)) return null;
+    return turnGapMessage({
+      reservations,
+      date,
+      time: bookingTime,
+      tableIds: [tableId],
+    });
+  }
   const [moveError, setMoveError] = useState<string | null>(null);
   const [selectedFixtureId, setSelectedFixtureId] = useState<string | null>(null);
   const [tableError, setTableError] = useState<string | null>(null);
@@ -310,6 +332,29 @@ export function FloorPlan({
     );
   }, [fixtures]);
 
+  const floorHours = useMemo(() => {
+    const values = new Set<string>();
+    for (const reservation of reservations) {
+      if (
+        reservation.status === "cancelled" ||
+        reservation.status === "completed" ||
+        reservation.status === "no_show"
+      ) {
+        continue;
+      }
+      if (shift && shiftForTime(reservation.reservation_time) !== shift) continue;
+      values.add(formatTimeDisplay(reservation.reservation_time));
+    }
+    return [...values].sort();
+  }, [reservations, shift]);
+  const activeHour = floorHours.includes(hourFilter) ? hourFilter : "all";
+
+  const hoveredTableIds = useMemo(() => {
+    if (!hoverReservationId) return new Set<string>();
+    const reservation = reservations.find((item) => item.id === hoverReservationId);
+    return new Set(reservation?.table_ids ?? []);
+  }, [hoverReservationId, reservations]);
+
   const tableStatus = useMemo(() => {
     const map = new Map<string, Reservation>();
     const bookings = new Map<string, Reservation[]>();
@@ -323,6 +368,12 @@ export function FloorPlan({
         continue;
       }
       if (shift && shiftForTime(reservation.reservation_time) !== shift) continue;
+      if (
+        activeHour !== "all" &&
+        formatTimeDisplay(reservation.reservation_time) !== activeHour
+      ) {
+        continue;
+      }
       for (const tableId of reservation.table_ids) {
         counts.set(tableId, (counts.get(tableId) ?? 0) + 1);
         const list = bookings.get(tableId) ?? [];
@@ -335,7 +386,7 @@ export function FloorPlan({
       }
     }
     return { map, bookings, counts };
-  }, [reservations, shift]);
+  }, [reservations, shift, activeHour]);
 
   const unassigned = useMemo(() => {
     if (variant !== "day") return [];
@@ -349,9 +400,15 @@ export function FloorPlan({
         return false;
       }
       if (shift && shiftForTime(reservation.reservation_time) !== shift) return false;
+      if (
+        activeHour !== "all" &&
+        formatTimeDisplay(reservation.reservation_time) !== activeHour
+      ) {
+        return false;
+      }
       return true;
     });
-  }, [reservations, shift, variant]);
+  }, [reservations, shift, variant, activeHour]);
 
   async function persistPosition(tableId: string, x: number, y: number) {
     const res = await fetch(`/api/tables/${tableId}`, {
@@ -394,6 +451,7 @@ export function FloorPlan({
     if (!editMode) {
       setEditingTableId(null);
       setSelectedFixtureId(null);
+      if (blockMode) return;
       if (
         layoutMode &&
         table.daily_group_id &&
@@ -1180,6 +1238,34 @@ export function FloorPlan({
     );
   }
 
+  async function toggleDayBlock(tableId: string) {
+    if (!date || !venueId) return;
+    setBusy(true);
+    setTableError(null);
+    try {
+      const res = await fetch("/api/online/blocks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          date,
+          table_id: tableId,
+          blocked: !blockedTableIds.includes(tableId),
+        }),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(data.error || "No se pudo bloquear la mesa");
+      }
+      await onRefresh();
+    } catch (error) {
+      setTableError(
+        error instanceof Error ? error.message : "No se pudo bloquear la mesa",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function saveMove() {
     if (!moving || moveTableIds.length === 0) return;
     setActionBusy(true);
@@ -1294,6 +1380,34 @@ export function FloorPlan({
               <Button
                 type="button"
                 size="sm"
+                variant={blockMode ? "default" : "outline"}
+                aria-pressed={blockMode}
+                onClick={() => {
+                  setBlockMode((on) => !on);
+                  setLayoutMode(false);
+                  setMoving(null);
+                  setActionTableId(null);
+                }}
+              >
+                <Lock className="size-4" />
+                Bloquear mesas
+              </Button>
+              <Select value={activeHour} onValueChange={setHourFilter}>
+                <SelectTrigger className="h-8 w-36" aria-label="Filtrar por hora">
+                  <SelectValue placeholder="Hora" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Todas las horas</SelectItem>
+                  {floorHours.map((hour) => (
+                    <SelectItem key={hour} value={hour}>
+                      {hour}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Button
+                type="button"
+                size="sm"
                 variant="outline"
                 onClick={() => void rotateSelectedGroup()}
                 disabled={
@@ -1311,7 +1425,14 @@ export function FloorPlan({
               <p className="max-w-xs text-sm text-muted-foreground">
                 {layoutMode
                   ? `Mover mesas del ${formatDay(date)}. Arrastra un grupo junto y, si quieres, pulsa Girar. Solo cambia este día.`
-                  : `Plano del ${formatDay(date)}. Pulsa las mesas libres para la reserva: puedes marcar varias. Con Seleccionar varias y Juntar solo cambias este día.`}
+                  : blockMode
+                    ? `Bloquear mesas del ${formatDay(date)}. Pulsa una mesa para cerrarla o abrirla solo ese día.`
+                    : `Plano del ${formatDay(date)}. Pulsa una mesa libre, o una que ya tenga turno si han pasado 2 horas. El panel de esa mesa sale al lado.`}
+                {tableError && !editMode && (
+                  <span className="mt-1 block text-sm text-destructive" role="alert">
+                    {tableError}
+                  </span>
+                )}
                 {selectedIds.length > 0 && (
                   <span className="ml-1 font-medium text-[var(--ink)]">
                     Seleccionadas: {selectedIds.length}
@@ -1530,7 +1651,8 @@ export function FloorPlan({
           </p>
         </div>
       ) : (
-        <div className="min-h-0 w-full min-w-0 flex-1 overflow-auto overscroll-x-contain rounded-2xl border border-[var(--line)] bg-[var(--floor)] p-2 shadow-inner sm:p-3">
+        <div className="flex min-h-0 w-full min-w-0 flex-1 items-stretch gap-2">
+        <div className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-x-contain rounded-2xl border border-[var(--line)] bg-[var(--floor)] p-2 shadow-inner sm:p-3">
           <div
             ref={canvasRef}
             className={cn(
@@ -1619,6 +1741,11 @@ export function FloorPlan({
               const moveTarget = moving ? moveTableIds.includes(table.id) : false;
               const doubled = bookingCount >= 2;
               const takenInShift = bookingCount >= 1;
+              const blocked = blockedTableIds.includes(table.id);
+              const linked = hoveredTableIds.has(table.id);
+              const turns = [...bookings].sort((a, b) =>
+                a.reservation_time.localeCompare(b.reservation_time),
+              );
               const left = `${(table.x / room.width) * 100}%`;
               const top = `${(table.y / room.height) * 100}%`;
               const width = `${(table.width / room.width) * 100}%`;
@@ -1629,28 +1756,42 @@ export function FloorPlan({
                   key={table.id}
                   type="button"
                   onPointerDown={(e) => onPointerDown(e, table)}
+                  onMouseEnter={() => {
+                    if (turns.length === 1) setHoverReservationId(turns[0].id);
+                  }}
+                  onMouseLeave={() => setHoverReservationId(null)}
                   onClick={() => {
                     if (comboPick) {
                       comboPick.onToggle(table.id);
                       return;
                     }
                     if (editMode) return;
+                    if (blockMode) {
+                      void toggleDayBlock(table.id);
+                      return;
+                    }
                     if (layoutMode && table.daily_group_id) return;
                     if (moving) {
                       toggleMoveTable(table.id);
                       return;
                     }
                     const booking = tableStatus.map.get(table.id);
-                    if (!booking) {
-                      setActionTableId(null);
-                      if (!multiSelect && onToggleReservationTable) {
-                        onToggleReservationTable(table.id);
-                      }
+                    if (blockedTableIds.includes(table.id)) {
+                      setTableError(null);
+                      setActionTableId(table.id);
                       return;
                     }
-                    setActionTableId((current) =>
-                      current === table.id ? null : table.id,
-                    );
+                    if (!multiSelect && onToggleReservationTable) {
+                      const gap = gapOn(table.id);
+                      if (gap) {
+                        setTableError(gap);
+                        setActionTableId(booking ? table.id : null);
+                        return;
+                      }
+                      setTableError(null);
+                      onToggleReservationTable(table.id);
+                    }
+                    setActionTableId(booking ? table.id : null);
                   }}
                   onDoubleClick={() => {
                     if (editMode && !comboPick) setEditingTableId(table.id);
@@ -1672,10 +1813,16 @@ export function FloorPlan({
                           ? "items-stretch justify-start border-orange-950 bg-orange-200 p-0 text-orange-950"
                           : tone
                             ? cn(tone.fill, tone.border, tone.text)
-                            : "border-[var(--brand-soft)] bg-[var(--table-free)] text-[var(--ink)]",
+                            : blocked
+                              ? "border-slate-600 bg-slate-300 text-slate-800"
+                              : "border-[var(--brand-soft)] bg-[var(--table-free)] text-[var(--ink)]",
                     selected && "ring-2 ring-[var(--brand)] ring-offset-2",
+                    linked && "z-20 ring-2 ring-sky-700 ring-offset-2",
                     moveTarget && "ring-4 ring-sky-700 ring-offset-2",
-                    (comboPick || moving || (!editMode && !layoutMode && reservation)) &&
+                    (comboPick ||
+                      moving ||
+                      blocked ||
+                      (!editMode && !layoutMode && reservation)) &&
                       "cursor-pointer",
                     ((editMode && !comboPick) ||
                       (layoutMode && !!table.daily_group_id)) &&
@@ -1688,31 +1835,30 @@ export function FloorPlan({
                   )}
                   {doubled ? (
                     <span className="flex h-full w-full flex-col">
-                      <span className="flex h-4 shrink-0 items-center justify-center bg-white text-[11px] font-bold leading-none text-[var(--ink)]">
+                      <span className="flex h-3.5 shrink-0 items-center justify-center bg-white text-[11px] font-bold leading-none text-[var(--ink)]">
                         {table.label}
                       </span>
-                      {bookings.map((booking) => {
+                      {turns.map((booking, index) => {
                         const seated = booking.status === "arrived";
                         return (
                           <span
                             key={booking.id}
+                            onMouseEnter={(event) => {
+                              event.stopPropagation();
+                              setHoverReservationId(booking.id);
+                            }}
                             className={cn(
-                              "flex min-h-0 flex-1 items-center justify-center px-1 text-[10px] font-semibold leading-tight",
+                              "flex min-h-0 items-center justify-between gap-1 px-1 font-semibold leading-none",
+                              index === 0 ? "flex-[3] text-[12px]" : "flex-[1.4] text-[10px]",
                               seated
                                 ? "bg-[var(--status-arrived)] text-[var(--status-arrived-text)]"
                                 : "bg-orange-300 text-orange-950",
                             )}
                           >
-                            <span className="flex max-w-full flex-col items-center leading-tight">
-                              <span className="max-w-full truncate">
-                                {booking.guest_name.split(" ")[0]}
-                              </span>
-                              {seated && (
-                                <span className="text-[8px] font-bold uppercase tracking-wide">
-                                  Sentada
-                                </span>
-                              )}
+                            <span className="min-w-0 truncate">
+                              {booking.guest_name.split(" ")[0]}
                             </span>
+                            <span className="shrink-0 tabular-nums">{booking.pax}</span>
                           </span>
                         );
                       })}
@@ -1729,7 +1875,7 @@ export function FloorPlan({
                       )}
                       {reservation && (
                         <span className="mt-0.5 max-w-[90%] truncate text-[10px] font-medium">
-                          {reservation.guest_name.split(" ")[0]}
+                          {reservation.guest_name.split(" ")[0]} · {reservation.pax}
                         </span>
                       )}
                       {reservation?.status === "arrived" && (
@@ -1746,6 +1892,180 @@ export function FloorPlan({
               );
             })}
           </div>
+        </div>
+        {(moving || actionTableId) && variant === "day" && !comboPick && (
+          <aside className="max-h-[70dvh] w-[min(16rem,46vw)] shrink-0 overflow-auto rounded-2xl border border-[var(--line)] bg-white p-3 shadow-sm">
+            {moving ? (
+              <div className="space-y-2">
+                <p className="text-sm font-medium text-[var(--ink)]">
+                  {moving.guest_name} está en la mesa{" "}
+                  {moving.table_labels.join("+") || "sin asignar"}. Pulsa la mesa
+                  nueva. Puedes marcar varias.
+                </p>
+                <p className="text-sm text-muted-foreground">
+                  {moveTableIds.length === 0
+                    ? "Todavía no has marcado la mesa nueva."
+                    : `Nueva mesa: ${localTables
+                        .filter((table) => moveTableIds.includes(table.id))
+                        .map((table) => table.label)
+                        .sort((a, b) => a.localeCompare(b, "es", { numeric: true }))
+                        .join("+")}`}
+                </p>
+                {moveError && (
+                  <p className="text-sm text-destructive" role="alert">
+                    {moveError}
+                  </p>
+                )}
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={actionBusy || moveTableIds.length === 0}
+                    onClick={() => void saveMove()}
+                  >
+                    {actionBusy ? "Guardando..." : "Sentar aquí"}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={actionBusy}
+                    onClick={() => {
+                      setMoving(null);
+                      setMoveTableIds([]);
+                      setMoveError(null);
+                    }}
+                  >
+                    Cancelar
+                  </Button>
+                </div>
+              </div>
+            ) : actionTableId && onModifyReservation ? (
+                <div className="space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <p className="text-sm font-medium">Mesa</p>
+                    <button
+                      type="button"
+                      className="text-xs text-muted-foreground underline"
+                      onClick={() => setActionTableId(null)}
+                    >
+                      Cerrar
+                    </button>
+                  </div>
+                  {blockedTableIds.includes(actionTableId) && (
+                    <div className="rounded-xl bg-slate-100 px-2 py-2">
+                      <p className="text-sm font-medium text-[var(--ink)]">
+                        Mesa{" "}
+                        {localTables.find((table) => table.id === actionTableId)?.label}{" "}
+                        bloqueada este día.
+                      </p>
+                      {foreverBlockedIds.includes(actionTableId) && (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          El resto de días sigue cerrada. Aquí solo se abre hoy.
+                        </p>
+                      )}
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="mt-2"
+                        disabled={busy}
+                        onClick={() => void toggleDayBlock(actionTableId)}
+                      >
+                        Abrir este día
+                      </Button>
+                    </div>
+                  )}
+                  {(tableStatus.map.get(actionTableId)
+                    ? reservations.filter(
+                        (reservation) =>
+                          reservation.table_ids.includes(actionTableId) &&
+                          reservation.status !== "cancelled" &&
+                          reservation.status !== "completed" &&
+                          reservation.status !== "no_show" &&
+                          (!shift || shiftForTime(reservation.reservation_time) === shift),
+                      )
+                    : []
+                  ).map((reservation) => (
+                    <div key={reservation.id}>
+                      <p className="mb-2 flex flex-wrap items-center gap-2 text-sm font-medium text-[var(--ink)]">
+                        <span>
+                          Mesa {reservation.table_labels.join("+") || "sin asignar"} ·{" "}
+                          {reservation.guest_name} ·{" "}
+                          {formatTimeDisplay(reservation.reservation_time)} · {reservation.pax}
+                        </span>
+                        <span
+                          className={cn(
+                            "rounded-full border px-2 py-0.5 text-[11px] font-semibold",
+                            statusTone(reservation.status).chip,
+                          )}
+                        >
+                          {STATUS_LABEL[reservation.status]}
+                        </span>
+                      </p>
+                      <ReservationActions
+                        reservation={reservation}
+                        busy={actionBusy}
+                        onStatus={(id, status) => void setReservationStatus(id, status)}
+                        onEdit={(item) => {
+                          setActionTableId(null);
+                          onModifyReservation(item);
+                        }}
+                      />
+                      <div className="mt-2 flex flex-wrap gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={actionBusy}
+                          onClick={() => startMove(reservation)}
+                        >
+                          Cambiar de mesa
+                        </Button>
+                        {onToggleReservationTable && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={
+                              !highlightTableIds?.includes(actionTableId) &&
+                              Boolean(gapOn(actionTableId))
+                            }
+                            onClick={() => {
+                              const gap = gapOn(actionTableId);
+                              if (gap) {
+                                setTableError(gap);
+                                return;
+                              }
+                              setTableError(null);
+                              onToggleReservationTable(actionTableId);
+                            }}
+                          >
+                            {highlightTableIds?.includes(actionTableId)
+                              ? "Quitar de la reserva"
+                              : "Segundo turno"}
+                          </Button>
+                        )}
+                        {!highlightTableIds?.includes(actionTableId) && gapOn(actionTableId) && (
+                          <p className="w-full text-sm text-destructive">{gapOn(actionTableId)}</p>
+                        )}
+                        {!blockedTableIds.includes(actionTableId) && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={busy}
+                            onClick={() => void toggleDayBlock(actionTableId)}
+                          >
+                            Bloquear este día
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+            ) : null}
+          </aside>
+        )}
         </div>
       )}
 
@@ -2047,110 +2367,14 @@ export function FloorPlan({
         </div>
       )}
 
-      {moving && variant === "day" && !comboPick && (
-        <div className="fixed inset-x-3 bottom-3 z-50 mx-auto max-w-lg space-y-2 rounded-2xl border border-sky-700 bg-white p-3 shadow-xl">
-          <p className="text-sm font-medium text-[var(--ink)]">
-            {moving.guest_name} está en la mesa{" "}
-            {moving.table_labels.join("+") || "sin asignar"}. Pulsa la mesa
-            nueva. Puedes marcar varias.
-          </p>
-          <p className="text-sm text-muted-foreground">
-            {moveTableIds.length === 0
-              ? "Todavía no has marcado la mesa nueva."
-              : `Nueva mesa: ${localTables
-                  .filter((table) => moveTableIds.includes(table.id))
-                  .map((table) => table.label)
-                  .sort((a, b) => a.localeCompare(b, "es", { numeric: true }))
-                  .join("+")}`}
-          </p>
-          {moveError && (
-            <p className="text-sm text-destructive" role="alert">
-              {moveError}
-            </p>
-          )}
-          <div className="flex flex-wrap gap-2">
-            <Button
-              type="button"
-              size="sm"
-              disabled={actionBusy || moveTableIds.length === 0}
-              onClick={() => void saveMove()}
-            >
-              {actionBusy ? "Guardando..." : "Sentar aquí"}
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              disabled={actionBusy}
-              onClick={() => {
-                setMoving(null);
-                setMoveTableIds([]);
-                setMoveError(null);
-              }}
-            >
-              Cancelar
-            </Button>
-          </div>
-        </div>
-      )}
-
-      {actionTableId && variant === "day" && !comboPick && !moving && onModifyReservation && (
-        <div className="fixed inset-x-3 bottom-3 z-50 mx-auto max-w-lg space-y-3 rounded-2xl border border-[var(--line)] bg-white p-3 shadow-xl">
-          {(tableStatus.map.get(actionTableId)
-            ? reservations.filter(
-                (reservation) =>
-                  reservation.table_ids.includes(actionTableId) &&
-                  reservation.status !== "cancelled" &&
-                  reservation.status !== "completed" &&
-                  reservation.status !== "no_show" &&
-                  (!shift || shiftForTime(reservation.reservation_time) === shift),
-              )
-            : []
-          ).map((reservation) => (
-            <div key={reservation.id}>
-              <p className="mb-2 flex flex-wrap items-center gap-2 text-sm font-medium text-[var(--ink)]">
-                <span>
-                  Mesa {reservation.table_labels.join("+") || "sin asignar"} ·{" "}
-                  {reservation.guest_name} ·{" "}
-                  {formatTimeDisplay(reservation.reservation_time)}
-                </span>
-                <span
-                  className={cn(
-                    "rounded-full border px-2 py-0.5 text-[11px] font-semibold",
-                    statusTone(reservation.status).chip,
-                  )}
-                >
-                  {STATUS_LABEL[reservation.status]}
-                </span>
-              </p>
-              <ReservationActions
-                reservation={reservation}
-                busy={actionBusy}
-                onStatus={(id, status) => void setReservationStatus(id, status)}
-                onEdit={(item) => {
-                  setActionTableId(null);
-                  onModifyReservation(item);
-                }}
-              />
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                className="mt-2"
-                disabled={actionBusy}
-                onClick={() => startMove(reservation)}
-              >
-                Cambiar de mesa
-              </Button>
-            </div>
-          ))}
-        </div>
-      )}
-
       <div className="flex flex-wrap gap-3 text-xs text-muted-foreground">
         <span className="inline-flex items-center gap-1.5">
           <span className="size-3 rounded-sm bg-[var(--table-free)] border border-[var(--brand-soft)]" />
           Libre
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="size-3 rounded-sm border border-slate-600 bg-slate-300" />
+          Bloqueada
         </span>
         {highlightTableIds && highlightTableIds.length > 0 && (
           <span className="inline-flex items-center gap-1.5">

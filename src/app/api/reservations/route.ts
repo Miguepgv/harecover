@@ -3,10 +3,13 @@ import {
   createReservation,
   getFloorState,
   getReservationsForDate,
+  getVenue,
   tablesBelongToVenue,
 } from "@/lib/data";
+import { sendBookingEmail } from "@/lib/online-data";
 import { suggestCombinations } from "@/lib/suggestions";
 import { isQuarterHour, todayISODate } from "@/lib/time";
+import { TurnGapError } from "@/lib/turn-gap";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -104,6 +107,7 @@ export async function POST(request: Request) {
       reservation_time: body.reservation_time,
       guest_name: body.guest_name,
       phone: body.phone,
+      email: body.email,
       pax: Number(body.pax),
       notes: body.notes,
       booked_by: body.booked_by,
@@ -112,9 +116,22 @@ export async function POST(request: Request) {
       auto_assign: body.auto_assign === true,
       venue_id: identity.venueId,
     });
+    const venue = await getVenue(identity.venueId);
+    await sendBookingEmail({
+      venueId: identity.venueId,
+      venueName: venue?.name ?? "el local",
+      to: reservation.email,
+      guestName: reservation.guest_name,
+      date: reservation.reservation_date,
+      time: reservation.reservation_time,
+      pax: reservation.pax,
+    });
 
     return privateJson(reservation, { status: 201 });
   } catch (error) {
+    if (error instanceof TurnGapError) {
+      return privateJson({ error: error.message }, { status: 400 });
+    }
     console.error("POST /api/reservations", error);
     return privateJson(
       {

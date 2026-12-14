@@ -2,10 +2,12 @@ import { privateJson, requireBar } from "@/lib/auth";
 import {
   belongsToVenue,
   deleteReservation,
+  setGuestConfirmed,
   tablesBelongToVenue,
   updateReservation,
 } from "@/lib/data";
 import { isQuarterHour } from "@/lib/time";
+import { TurnGapError } from "@/lib/turn-gap";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -46,11 +48,21 @@ export async function PATCH(
   ) {
     return privateJson({ error: "Esa mesa no es de este bar" }, { status: 400 });
   }
-  const reservation = await updateReservation(id, body);
-  if (!reservation) {
-    return privateJson({ error: "Reserva no encontrada" }, { status: 404 });
+  try {
+    if (typeof body.guest_confirmed === "boolean") {
+      await setGuestConfirmed(id, body.guest_confirmed);
+    }
+    const reservation = await updateReservation(id, body);
+    if (!reservation) {
+      return privateJson({ error: "Reserva no encontrada" }, { status: 404 });
+    }
+    return privateJson(reservation);
+  } catch (error) {
+    if (error instanceof TurnGapError) {
+      return privateJson({ error: error.message }, { status: 400 });
+    }
+    throw error;
   }
-  return privateJson(reservation);
 }
 
 export async function DELETE(

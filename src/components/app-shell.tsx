@@ -1,10 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { CalendarDays, LayoutGrid, List, Settings, Settings2, X } from "lucide-react";
 import { BarGate } from "@/components/bar-gate";
 import { FloorPlan } from "@/components/floor-plan";
+import { OnlineSettings } from "@/components/online-settings";
 import { ReservationForm } from "@/components/reservation-form";
+import { Waitlist } from "@/components/waitlist";
 import { ReservationList } from "@/components/reservation-list";
 import { CombinationsPanel } from "@/components/combinations-panel";
 import { Button } from "@/components/ui/button";
@@ -41,6 +43,8 @@ export function AppShell() {
   const [comboTables, setComboTables] = useState<string[]>([]);
   const [mainTab, setMainTab] = useState("plano");
   const [chosenTableIds, setChosenTableIds] = useState<string[]>([]);
+  const [draftTime, setDraftTime] = useState("20:00");
+  const reminded = useRef(false);
 
   function toggleChosenTable(id: string) {
     setChosenTableIds((prev) =>
@@ -52,6 +56,12 @@ export function AppShell() {
   useEffect(() => {
     setChosenTableIds([]);
     setEditing(null);
+  }, [venueId]);
+
+  useEffect(() => {
+    if (!venueId || reminded.current) return;
+    reminded.current = true;
+    void fetch("/api/online/reminders", { method: "POST" });
   }, [venueId]);
 
   if (!venueReady) {
@@ -261,23 +271,35 @@ export function AppShell() {
                   onToggleReservationTable={toggleChosenTable}
                   onModifyReservation={setEditing}
                   shift={shift}
+                  blockedTableIds={floor.blocked_table_ids}
+                  foreverBlockedIds={floor.forever_blocked_ids}
+                  bookingTime={draftTime}
                 />
               </TabsContent>
-              <TabsContent value="config" className="mt-0 min-h-0 w-full min-w-0 flex-1 data-[state=inactive]:hidden">
-                <FloorPlan
-                  rooms={floor.rooms}
+              <TabsContent value="config" className="mt-0 min-h-0 w-full min-w-0 flex-1 overflow-auto data-[state=inactive]:hidden">
+                <div className="min-h-[68dvh]">
+                  <FloorPlan
+                    rooms={floor.rooms}
+                    tables={floor.tables}
+                    fixtures={floor.fixtures}
+                    reservations={reservations}
+                    variant="config"
+                    onRefresh={refresh}
+                    venueId={venueId ?? floor.venue.id}
+                    comboPick={comboPick}
+                  />
+                </div>
+                <OnlineSettings
                   tables={floor.tables}
-                  fixtures={floor.fixtures}
-                  reservations={reservations}
-                  variant="config"
-                  onRefresh={refresh}
-                  venueId={venueId ?? floor.venue.id}
-                  comboPick={comboPick}
+                  foreverBlockedIds={floor.forever_blocked_ids}
+                  onChanged={refresh}
                 />
               </TabsContent>
-              <TabsContent value="listado" className="mt-0 min-h-0 flex-1 data-[state=inactive]:hidden">
+              <TabsContent value="listado" className="mt-0 min-h-0 flex-1 space-y-3 data-[state=inactive]:hidden">
+                <Waitlist date={date} />
                 <ReservationList
                   reservations={reservations}
+                  date={date}
                   onRefresh={refresh}
                   onEdit={setEditing}
                   shift={shift}
@@ -337,8 +359,12 @@ export function AppShell() {
               onSelectedTableIdsChange={setChosenTableIds}
               reservations={reservations}
               serviceShift={shift}
-              onTimeChange={(value) => setShift(shiftForTime(value))}
+              onTimeChange={(value) => {
+                setDraftTime(value);
+                setShift(shiftForTime(value));
+              }}
               splitCards
+              blockedTableIds={floor.blocked_table_ids}
             />
           )}
       </main>

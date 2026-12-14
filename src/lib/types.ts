@@ -76,7 +76,10 @@ export interface Reservation {
   phone: string | null;
   pax: number;
   notes: string | null;
+  email: string | null;
   booked_by: string | null;
+  source: "staff" | "online";
+  guest_confirmed: boolean;
   preferred_table_id: string | null;
   status: ReservationStatus;
   table_ids: string[];
@@ -111,6 +114,8 @@ export interface FloorState {
   tables: DiningTable[];
   combinations: TableCombination[];
   fixtures: FloorFixture[];
+  blocked_table_ids: string[];
+  forever_blocked_ids: string[];
 }
 
 export interface CreateReservationInput {
@@ -118,9 +123,12 @@ export interface CreateReservationInput {
   reservation_time: string;
   guest_name: string;
   phone?: string | null;
+  email?: string | null;
   pax: number;
   notes?: string | null;
   booked_by?: string | null;
+  source?: "staff" | "online";
+  confirm_token?: string | null;
   preferred_table_id?: string | null;
   table_ids?: string[];
   auto_assign?: boolean;

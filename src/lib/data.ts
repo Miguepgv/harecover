@@ -24,7 +24,9 @@ import type {
   Venue,
 } from "@/lib/types";
 import { DEFAULT_VENUE_ID } from "@/lib/types";
+import { madridToday } from "@/lib/online";
 import { normalizeTime } from "@/lib/time";
+import { TurnGapError, turnGapMessage } from "@/lib/turn-gap";
 
 type VenueRow = {
   id: string;
@@ -82,7 +84,10 @@ type ReservationRow = {
   phone: string | null;
   pax: number;
   notes: string | null;
+  email: string | null;
   booked_by: string | null;
+  source: string | null;
+  guest_confirmed_at: string | Date | null;
   preferred_table_id: string | null;
   status: ReservationStatus;
   venue_id: string;
@@ -436,6 +441,42 @@ export async function getFloorState(
     fixtures = fixtureRows.map(normalizeFixtureRow);
   }
 
+  let blockedTableIds: string[] = [];
+  let foreverBlockedIds: string[] = [];
+  if (activeVenueId) {
+    const blockRows = await sql<{ table_id: string; block_date: string | Date | null }>(
+      /^\d{4}-\d{2}-\d{2}$/.test(layoutDate)
+        ? `select table_id, block_date
+           from table_blocks
+           where venue_id = $1
+             and (block_date = $2::date or block_date is null)`
+        : `select table_id, block_date
+           from table_blocks
+           where venue_id = $1 and block_date is null`,
+      /^\d{4}-\d{2}-\d{2}$/.test(layoutDate)
+        ? [activeVenueId, layoutDate]
+        : [activeVenueId],
+    );
+    const opens = new Set<string>();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(layoutDate)) {
+      const openRows = await sql<{ table_id: string }>(
+        `select table_id from table_day_opens
+         where venue_id = $1 and open_date = $2::date`,
+        [activeVenueId, layoutDate],
+      );
+      for (const row of openRows) opens.add(row.table_id);
+    }
+    const blocked = new Set<string>();
+    const forever = new Set<string>();
+    for (const row of blockRows) {
+      if (opens.has(row.table_id)) continue;
+      blocked.add(row.table_id);
+      if (!row.block_date) forever.add(row.table_id);
+    }
+    blockedTableIds = [...blocked];
+    foreverBlockedIds = [...forever];
+  }
+
   return {
     venue,
     venues,
@@ -459,6 +500,8 @@ export async function getFloorState(
       table_ids: membersByCombination.get(c.id) ?? [],
     })),
     fixtures,
+    blocked_table_ids: blockedTableIds,
+    forever_blocked_ids: foreverBlockedIds,
   };
 }
 
@@ -512,7 +555,10 @@ export async function getReservationsForDate(
       phone: row.phone,
       pax: row.pax,
       notes: row.notes,
+      email: row.email,
       booked_by: row.booked_by,
+      source: row.source === "online" ? "online" : "staff",
+      guest_confirmed: Boolean(row.guest_confirmed_at),
       preferred_table_id: row.preferred_table_id,
       status: row.status,
       table_ids: assigned.ids,
@@ -635,21 +681,34 @@ export async function createReservation(
     tableIds = best ? best.table_ids : [];
   }
 
+  const gap = turnGapMessage({
+    reservations: existing,
+    date: input.reservation_date,
+    time: normalizeTime(input.reservation_time),
+    tableIds,
+  });
+  if (gap) throw new TurnGapError(gap);
+
+  const sameDay = input.reservation_date.slice(0, 10) === madridToday();
   const rows = await sql<{ id: string }>(
     `insert into reservations
-      (reservation_date, reservation_time, guest_name, phone, pax, notes, booked_by, preferred_table_id, status, venue_id)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, 'confirmed', $9)
+      (reservation_date, reservation_time, guest_name, phone, email, pax, notes, booked_by, preferred_table_id, status, venue_id, source, confirm_token, guest_confirmed_at)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'confirmed', $10, $11, $12, $13)
      returning id`,
     [
       input.reservation_date,
       normalizeTime(input.reservation_time),
       input.guest_name.trim(),
       input.phone?.trim() || null,
+      input.email?.trim() || null,
       input.pax,
       input.notes?.trim() || null,
       input.booked_by?.trim() || null,
       input.preferred_table_id || null,
       venueId,
+      input.source === "online" ? "online" : "staff",
+      input.confirm_token || null,
+      sameDay ? new Date() : null,
     ],
   );
 
@@ -664,6 +723,15 @@ export async function createReservation(
     venueId,
   );
   return created.find((r) => r.id === id)!;
+}
+
+export async function setGuestConfirmed(id: string, confirmed: boolean): Promise<void> {
+  await sql(
+    confirmed
+      ? "update reservations set guest_confirmed_at = coalesce(guest_confirmed_at, now()) where id = $1"
+      : "update reservations set guest_confirmed_at = null where id = $1",
+    [id],
+  );
 }
 
 export async function updateReservation(
@@ -686,6 +754,8 @@ export async function updateReservation(
     patch.phone !== undefined
       ? patch.phone?.trim() || null
       : current.phone;
+  const nextEmail =
+    patch.email !== undefined ? patch.email?.trim() || null : current.email;
   const nextPax = patch.pax ?? current.pax;
   const nextNotes =
     patch.notes !== undefined ? patch.notes?.trim() || null : current.notes;
@@ -698,6 +768,29 @@ export async function updateReservation(
       ? patch.preferred_table_id || null
       : current.preferred_table_id;
   const nextStatus = patch.status ?? current.status;
+  const dayList = await getReservationsForDate(nextDate, current.venue_id);
+  const sourceDate = mapDate(current.reservation_date);
+  const sourceList =
+    sourceDate === nextDate
+      ? dayList
+      : await getReservationsForDate(sourceDate, current.venue_id);
+  const currentTables = sourceList.find((item) => item.id === id)?.table_ids ?? [];
+  const nextTables = patch.table_ids ?? currentTables;
+  const timeChanged =
+    patch.reservation_time != null &&
+    normalizeTime(patch.reservation_time) !== normalizeTime(mapTime(current.reservation_time));
+  const dateChanged =
+    patch.reservation_date != null && patch.reservation_date !== mapDate(current.reservation_date);
+  if ((patch.table_ids != null || timeChanged || dateChanged) && nextTables.length > 0) {
+    const gap = turnGapMessage({
+      reservations: dayList,
+      date: nextDate,
+      time: nextTime,
+      tableIds: nextTables,
+      ignoreId: id,
+    });
+    if (gap) throw new TurnGapError(gap);
+  }
 
   await sql(
     `update reservations set
@@ -705,11 +798,12 @@ export async function updateReservation(
       reservation_time = $3,
       guest_name = $4,
       phone = $5,
-      pax = $6,
-      notes = $7,
-      booked_by = $8,
-      preferred_table_id = $9,
-      status = $10
+      email = $6,
+      pax = $7,
+      notes = $8,
+      booked_by = $9,
+      preferred_table_id = $10,
+      status = $11
      where id = $1`,
     [
       id,
@@ -717,6 +811,7 @@ export async function updateReservation(
       nextTime,
       nextName,
       nextPhone,
+      nextEmail,
       nextPax,
       nextNotes,
       nextBookedBy,
