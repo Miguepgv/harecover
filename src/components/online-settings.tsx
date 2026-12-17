@@ -143,9 +143,9 @@ export function OnlineSettings({
 
   const sortedTables = useMemo(
     () =>
-      [...tables].sort((a, b) =>
-        a.label.localeCompare(b.label, "es", { numeric: true }),
-      ),
+      tables
+        .filter((table) => !table.service_date)
+        .sort((a, b) => a.label.localeCompare(b.label, "es", { numeric: true })),
     [tables],
   );
 

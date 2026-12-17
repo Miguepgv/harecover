@@ -26,7 +26,7 @@ import type {
 } from "@/lib/types";
 import { DEFAULT_VENUE_ID } from "@/lib/types";
 import { madridToday } from "@/lib/online";
-import { normalizeTime } from "@/lib/time";
+import { normalizeTime, type ServiceShift } from "@/lib/time";
 import { TurnGapError, turnGapMessage } from "@/lib/turn-gap";
 
 type VenueRow = {
@@ -62,6 +62,7 @@ type TableRow = {
   height_preset?: string;
   orientation?: string;
   service_date?: string | Date | null;
+  service_shift?: string | null;
 };
 
 type CombinationRow = {
@@ -369,9 +370,14 @@ function arrangeJoined(
   return positions;
 }
 
+function asShift(value: unknown): ServiceShift | null {
+  return value === "day" || value === "night" ? value : null;
+}
+
 export async function getFloorState(
   venueId?: string | null,
   date?: string | null,
+  shift?: ServiceShift | null,
 ): Promise<FloorState> {
   const venues = await listVenues();
   const activeVenueId = await resolveVenueId(venueId);
@@ -420,20 +426,24 @@ export async function getFloorState(
 
   const layoutDate = date?.slice(0, 10) ?? "";
   const validLayoutDate = /^\d{4}-\d{2}-\d{2}$/.test(layoutDate);
+  const layoutShift = asShift(shift);
   tables = tables.filter((row) => {
     const only = calendarDate(row.service_date);
     if (!only) return true;
-    return validLayoutDate && only === layoutDate;
+    if (!validLayoutDate || only !== layoutDate) return false;
+    if (!layoutShift) return true;
+    const tableShift = row.service_shift === "night" ? "night" : "day";
+    return tableShift === layoutShift;
   });
 
   const dailyByTable = new Map<string, DailyLayoutRow>();
-  if (validLayoutDate && tables.length > 0) {
-    const placeholders = tables.map((_, index) => `$${index + 2}`).join(", ");
+  if (validLayoutDate && layoutShift && tables.length > 0) {
+    const placeholders = tables.map((_, index) => `$${index + 3}`).join(", ");
     const layouts = await sql<DailyLayoutRow>(
       `select table_id, x, y, group_id::text as group_id, orientation
        from daily_table_layouts
-       where layout_date = $1 and table_id in (${placeholders})`,
-      [layoutDate, ...tables.map((table) => table.id)],
+       where layout_date = $1 and shift = $2 and table_id in (${placeholders})`,
+      [layoutDate, layoutShift, ...tables.map((table) => table.id)],
     );
     for (const layout of layouts) dailyByTable.set(layout.table_id, layout);
   }
@@ -929,6 +939,7 @@ export async function createTable(input: {
   size_preset?: TableSizePreset;
   height_preset?: TableHeightPreset;
   service_date?: string | null;
+  service_shift?: ServiceShift | null;
 }): Promise<DiningTable> {
   const existing = await sql<{ label: string }>(
     "select label from dining_tables where room_id = $1",
@@ -951,12 +962,17 @@ export async function createTable(input: {
   });
 
   const serviceDate = calendarDate(input.service_date);
+  const serviceShift = serviceDate
+    ? input.service_shift === "night"
+      ? "night"
+      : "day"
+    : null;
   const rows = await sql<TableRow>(
     `insert into dining_tables (
        room_id, label, x, y, width, height, seats, min_seats,
-       shape, size_preset, height_preset, orientation, service_date
+       shape, size_preset, height_preset, orientation, service_date, service_shift
      )
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
      returning *`,
     [
       input.room_id,
@@ -972,6 +988,7 @@ export async function createTable(input: {
       presets.height_preset,
       presets.orientation,
       serviceDate,
+      serviceShift,
     ],
   );
 
@@ -1016,10 +1033,19 @@ export async function updateTable(
          and (
            $4::date is null
            or t.service_date is null
-           or t.service_date = $4::date
+           or (
+             t.service_date = $4::date
+             and coalesce(t.service_shift, 'day') = coalesce($5, 'day')
+           )
          )
        limit 1`,
-      [row.room_id, nextLabel, id, row.service_date ?? null],
+      [
+        row.room_id,
+        nextLabel,
+        id,
+        row.service_date ?? null,
+        row.service_shift ?? null,
+      ],
     );
     if (duplicates.length > 0) {
       throw new Error(`El nombre ${nextLabel} ya lo tiene otra mesa`);
@@ -1247,13 +1273,16 @@ export async function deleteCombination(id: string): Promise<boolean> {
 
 export async function joinTablesForDate(input: {
   date: string;
+  shift: ServiceShift;
   tableIds: string[];
   venueId?: string | null;
 }): Promise<void> {
   const layoutDate = input.date.slice(0, 10);
+  const shift = asShift(input.shift);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(layoutDate)) {
     throw new Error("Fecha no válida");
   }
+  if (!shift) throw new Error("Elige día o noche");
   const requested = [...new Set(input.tableIds)];
   if (requested.length < 2) {
     throw new Error("Selecciona al menos dos mesas");
@@ -1284,10 +1313,10 @@ export async function joinTablesForDate(input: {
   const existing = await sql<DailyLayoutRow>(
     `select table_id, x, y, group_id::text as group_id
      from daily_table_layouts
-     where layout_date = $1 and table_id in (${requested
-       .map((_, index) => `$${index + 2}`)
+     where layout_date = $1 and shift = $2 and table_id in (${requested
+       .map((_, index) => `$${index + 3}`)
        .join(", ")})`,
-    [layoutDate, ...requested],
+    [layoutDate, shift, ...requested],
   );
   const groupIds = [...new Set(existing.map((row) => row.group_id))];
   let grouped: DailyLayoutRow[] = [];
@@ -1295,10 +1324,10 @@ export async function joinTablesForDate(input: {
     grouped = await sql<DailyLayoutRow>(
       `select table_id, x, y, group_id::text as group_id
        from daily_table_layouts
-       where layout_date = $1 and group_id in (${groupIds
-         .map((_, index) => `$${index + 2}`)
+       where layout_date = $1 and shift = $2 and group_id in (${groupIds
+         .map((_, index) => `$${index + 3}`)
          .join(", ")})`,
-      [layoutDate, ...groupIds],
+      [layoutDate, shift, ...groupIds],
     );
   }
 
@@ -1335,44 +1364,53 @@ export async function joinTablesForDate(input: {
   const groupId = crypto.randomUUID();
   for (const position of positions) {
     await sql(
-      `insert into daily_table_layouts (layout_date, table_id, x, y, group_id)
-       values ($1, $2, $3, $4, $5)
-       on conflict (layout_date, table_id)
+      `insert into daily_table_layouts (layout_date, shift, table_id, x, y, group_id)
+       values ($1, $2, $3, $4, $5, $6)
+       on conflict (layout_date, shift, table_id)
        do update set x = excluded.x, y = excluded.y, group_id = excluded.group_id`,
-      [layoutDate, position.id, position.x, position.y, groupId],
+      [layoutDate, shift, position.id, position.x, position.y, groupId],
     );
   }
 }
 
 export async function splitTablesForDate(
   date: string,
+  shift: ServiceShift,
   tableIds: string[],
 ): Promise<void> {
   const layoutDate = date.slice(0, 10);
+  const layoutShift = asShift(shift);
   const requested = [...new Set(tableIds)];
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(layoutDate) || requested.length === 0) return;
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/.test(layoutDate) ||
+    !layoutShift ||
+    requested.length === 0
+  ) {
+    return;
+  }
 
   const groups = await sql<{ group_id: string }>(
     `select distinct group_id::text as group_id
      from daily_table_layouts
-     where layout_date = $1 and table_id in (${requested
-       .map((_, index) => `$${index + 2}`)
+     where layout_date = $1 and shift = $2 and table_id in (${requested
+       .map((_, index) => `$${index + 3}`)
        .join(", ")})`,
-    [layoutDate, ...requested],
+    [layoutDate, layoutShift, ...requested],
   );
   if (groups.length === 0) return;
 
   await sql(
     `delete from daily_table_layouts
-     where layout_date = $1 and group_id in (${groups
-       .map((_, index) => `$${index + 2}`)
+     where layout_date = $1 and shift = $2 and group_id in (${groups
+       .map((_, index) => `$${index + 3}`)
        .join(", ")})`,
-    [layoutDate, ...groups.map((group) => group.group_id)],
+    [layoutDate, layoutShift, ...groups.map((group) => group.group_id)],
   );
 }
 
 export async function placeJoinedTablesForDate(input: {
   date: string;
+  shift: ServiceShift;
   groupId: string;
   tables: Array<{
     id: string;
@@ -1382,17 +1420,19 @@ export async function placeJoinedTablesForDate(input: {
   }>;
 }): Promise<void> {
   const layoutDate = input.date.slice(0, 10);
+  const shift = asShift(input.shift);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(layoutDate)) {
     throw new Error("Fecha no válida");
   }
+  if (!shift) throw new Error("Elige día o noche");
   if (!/^[0-9a-f-]{36}$/i.test(input.groupId)) {
-    throw new Error("Ese grupo no está junto hoy");
+    throw new Error("Ese grupo no está junto en este turno");
   }
   const rows = await sql<{ table_id: string }>(
     `select table_id
      from daily_table_layouts
-     where layout_date = $1 and group_id = $2`,
-    [layoutDate, input.groupId],
+     where layout_date = $1 and shift = $2 and group_id = $3`,
+    [layoutDate, shift, input.groupId],
   );
   const allowed = new Set(rows.map((row) => row.table_id));
   const sent = new Set(input.tables.map((table) => table.id));
@@ -1401,7 +1441,7 @@ export async function placeJoinedTablesForDate(input: {
     allowed.size !== sent.size ||
     [...allowed].some((id) => !sent.has(id))
   ) {
-    throw new Error("Ese grupo no está junto hoy");
+    throw new Error("Ese grupo no está junto en este turno");
   }
   for (const table of input.tables) {
     if (!Number.isFinite(table.x) || !Number.isFinite(table.y)) {
@@ -1413,24 +1453,27 @@ export async function placeJoinedTablesForDate(input: {
         : null;
     await sql(
       `update daily_table_layouts
-       set x = $3, y = $4, orientation = $5
-       where layout_date = $1 and table_id = $2 and group_id = $6`,
-      [layoutDate, table.id, table.x, table.y, orientation, input.groupId],
+       set x = $4, y = $5, orientation = $6
+       where layout_date = $1 and shift = $2 and table_id = $3 and group_id = $7`,
+      [layoutDate, shift, table.id, table.x, table.y, orientation, input.groupId],
     );
   }
 }
 
 export async function placeTableForDate(input: {
   date: string;
+  shift: ServiceShift;
   tableId: string;
   x: number;
   y: number;
   orientation: "horizontal" | "vertical" | null;
 }): Promise<void> {
   const layoutDate = input.date.slice(0, 10);
+  const shift = asShift(input.shift);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(layoutDate)) {
     throw new Error("Fecha no válida");
   }
+  if (!shift) throw new Error("Elige día o noche");
   if (!Number.isFinite(input.x) || !Number.isFinite(input.y)) {
     throw new Error("La posición no es válida");
   }
@@ -1439,12 +1482,13 @@ export async function placeTableForDate(input: {
      from daily_table_layouts mine
      join daily_table_layouts peer
        on peer.layout_date = mine.layout_date
+      and peer.shift = mine.shift
       and peer.group_id = mine.group_id
-     where mine.layout_date = $1 and mine.table_id = $2`,
-    [layoutDate, input.tableId],
+     where mine.layout_date = $1 and mine.shift = $2 and mine.table_id = $3`,
+    [layoutDate, shift, input.tableId],
   );
   if (peers.length >= 2) {
-    throw new Error("Esa mesa está junta hoy. Muévela con las demás.");
+    throw new Error("Esa mesa está junta en este turno. Muévela con las demás.");
   }
   const orientation =
     input.orientation === "vertical" || input.orientation === "horizontal"
@@ -1452,11 +1496,11 @@ export async function placeTableForDate(input: {
       : null;
   const groupId = crypto.randomUUID();
   await sql(
-    `insert into daily_table_layouts (layout_date, table_id, x, y, group_id, orientation)
-     values ($1, $2, $3, $4, $5, $6)
-     on conflict (layout_date, table_id)
+    `insert into daily_table_layouts (layout_date, shift, table_id, x, y, group_id, orientation)
+     values ($1, $2, $3, $4, $5, $6, $7)
+     on conflict (layout_date, shift, table_id)
      do update set x = excluded.x, y = excluded.y, orientation = excluded.orientation`,
-    [layoutDate, input.tableId, input.x, input.y, groupId, orientation],
+    [layoutDate, shift, input.tableId, input.x, input.y, groupId, orientation],
   );
 }
 

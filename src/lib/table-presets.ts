@@ -69,6 +69,7 @@ export function normalizeTableRow(row: {
   height_preset?: string | null;
   orientation?: string | null;
   service_date?: unknown;
+  service_shift?: unknown;
 }): DiningTable {
   const rawShape = String(row.shape);
   const shape = (["square", "rect", "round"].includes(rawShape)
@@ -93,6 +94,12 @@ export function normalizeTableRow(row: {
     Math.min(seats, Number(row.min_seats) || 1),
   );
   const dims = dimensionsForPreset(size_preset, shape, orientation);
+  const service_date = calendarDate(row.service_date);
+  const service_shift = service_date
+    ? row.service_shift === "night"
+      ? "night"
+      : "day"
+    : null;
 
   return {
     id: String(row.id),
@@ -108,7 +115,8 @@ export function normalizeTableRow(row: {
     size_preset,
     height_preset,
     orientation,
-    service_date: calendarDate(row.service_date),
+    service_date,
+    service_shift,
   };
 }
 

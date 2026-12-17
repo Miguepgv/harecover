@@ -1,15 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   CombinationSuggestion,
   FloorState,
   Reservation,
   Venue,
 } from "@/lib/types";
-import { todayISODate } from "@/lib/time";
+import { todayISODate, type ServiceShift } from "@/lib/time";
 
-export function useRestaurantData() {
+export function useRestaurantData(shift: ServiceShift = "night") {
   const [date, setDate] = useState(todayISODate);
   const [venueId, setVenueIdState] = useState<string | null>(null);
   const [venueReady, setVenueReady] = useState(false);
@@ -19,6 +19,7 @@ export function useRestaurantData() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [needsUnlock, setNeedsUnlock] = useState(false);
+  const requestId = useRef(0);
 
   const setVenueId = useCallback((id: string) => {
     setVenueIdState(id);
@@ -63,6 +64,7 @@ export function useRestaurantData() {
 
   const refresh = useCallback(
     async (nextDate = date, nextVenueId = venueId) => {
+      const id = ++requestId.current;
       setLoading(true);
       setError(null);
       try {
@@ -72,6 +74,7 @@ export function useRestaurantData() {
         const floorParams = new URLSearchParams();
         if (nextVenueId) floorParams.set("venue", nextVenueId);
         if (nextDate) floorParams.set("date", nextDate);
+        floorParams.set("shift", shift);
         const floorUrl = `/api/floor?${floorParams.toString()}`;
         const [floorRes, reservationRes] = await Promise.all([
           fetch(floorUrl),
@@ -80,6 +83,7 @@ export function useRestaurantData() {
           ),
         ]);
 
+        if (id !== requestId.current) return;
         if (floorRes.status === 401 || reservationRes.status === 401) {
           setNeedsUnlock(true);
           setVenueIdState(null);
@@ -115,6 +119,7 @@ export function useRestaurantData() {
           );
         }
 
+        if (id !== requestId.current) return;
         setNeedsUnlock(false);
         const floorData = (await floorRes.json()) as FloorState;
         const reservationData = (await reservationRes.json()) as {
@@ -124,12 +129,13 @@ export function useRestaurantData() {
         setVenues(floorData.venues ?? []);
         setReservations(reservationData.reservations);
       } catch (err) {
+        if (id !== requestId.current) return;
         setError(err instanceof Error ? err.message : "Error de carga");
       } finally {
-        setLoading(false);
+        if (id === requestId.current) setLoading(false);
       }
     },
-    [date, venueId],
+    [date, venueId, shift],
   );
 
   useEffect(() => {
@@ -139,7 +145,7 @@ export function useRestaurantData() {
       return;
     }
     void refresh(date, venueId);
-  }, [date, venueId, refresh, venueReady]);
+  }, [date, venueId, shift, refresh, venueReady]);
 
   const fetchSuggestions = useCallback(
     async (pax: number, time: string, preferredTableId?: string | null) => {

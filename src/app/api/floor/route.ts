@@ -10,7 +10,9 @@ export async function GET(request: Request) {
     if (identity instanceof Response) return identity;
     const url = new URL(request.url);
     const date = url.searchParams.get("date");
-    const floor = await getFloorState(identity.venueId, date);
+    const shiftParam = url.searchParams.get("shift");
+    const shift = shiftParam === "day" || shiftParam === "night" ? shiftParam : null;
+    const floor = await getFloorState(identity.venueId, date, shift);
     return privateJson(floor);
   } catch (error) {
     console.error("GET /api/floor", error);

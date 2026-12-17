@@ -56,8 +56,10 @@ export interface DiningTable {
   daily_group_id?: string | null;
   /** Giro solo de hoy. Null usa la orientación del plano habitual. */
   daily_orientation?: TableOrientation | null;
-  /** Si tiene fecha, la mesa solo existe en el plano de ese día. */
+  /** Si tiene fecha, la mesa solo existe en el plano de ese día y turno. */
   service_date?: string | null;
+  /** Turno de una mesa de un día concreto. Null en las mesas del plano habitual. */
+  service_shift?: "day" | "night" | null;
 }
 
 export interface TableCombination {

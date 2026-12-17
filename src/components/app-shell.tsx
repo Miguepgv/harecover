@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { CalendarDays, LayoutGrid, List, Settings, Settings2, X } from "lucide-react";
 import { BarGate } from "@/components/bar-gate";
 import { FloorPlan } from "@/components/floor-plan";
@@ -20,10 +20,11 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useRestaurantData } from "@/hooks/use-restaurant-data";
 import { shiftForTime, type ServiceShift } from "@/lib/time";
-import type { Reservation, ReservationStatus } from "@/lib/types";
+import type { DiningTable, Reservation, ReservationStatus } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 export function AppShell() {
+  const [shift, setShift] = useState<ServiceShift>("night");
   const {
     date,
     setDate,
@@ -36,7 +37,22 @@ export function AppShell() {
     loading,
     error,
     refresh,
-  } = useRestaurantData();
+  } = useRestaurantData(shift);
+  const originalTables = useMemo(
+    () =>
+      (floor?.tables ?? [])
+        .filter((table) => !table.service_date)
+        .map(
+          (table): DiningTable => ({
+            ...table,
+            daily_x: null,
+            daily_y: null,
+            daily_group_id: null,
+            daily_orientation: null,
+          }),
+        ),
+    [floor],
+  );
 
   const [editing, setEditing] = useState<Reservation | null>(null);
   const [combosOpen, setCombosOpen] = useState(false);
@@ -51,8 +67,6 @@ export function AppShell() {
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
     );
   }
-  const [shift, setShift] = useState<ServiceShift>("night");
-
   useEffect(() => {
     setChosenTableIds([]);
     setEditing(null);
@@ -280,7 +294,7 @@ export function AppShell() {
                 <div className="min-h-[68dvh]">
                   <FloorPlan
                     rooms={floor.rooms}
-                    tables={floor.tables}
+                    tables={originalTables}
                     fixtures={floor.fixtures}
                     reservations={reservations}
                     variant="config"
@@ -290,7 +304,7 @@ export function AppShell() {
                   />
                 </div>
                 <OnlineSettings
-                  tables={floor.tables}
+                  tables={originalTables}
                   foreverBlockedIds={floor.forever_blocked_ids}
                   onChanged={refresh}
                 />
@@ -407,7 +421,7 @@ export function AppShell() {
           </div>
           <CombinationsPanel
             combinations={floor.combinations}
-            tables={floor.tables}
+            tables={originalTables}
             rooms={floor.rooms}
             venueId={venueId ?? floor.venue.id}
             onRefresh={refresh}

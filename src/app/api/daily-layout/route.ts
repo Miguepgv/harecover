@@ -6,6 +6,12 @@ import {
   splitTablesForDate,
   tablesBelongToVenue,
 } from "@/lib/data";
+import type { ServiceShift } from "@/lib/time";
+
+function readShift(value: unknown): ServiceShift {
+  if (value === "day" || value === "night") return value;
+  throw new Error("Elige día o noche");
+}
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -19,6 +25,7 @@ export async function POST(request: Request) {
       ? body.table_ids.filter((id: unknown) => typeof id === "string")
       : [];
     const date = typeof body.date === "string" ? body.date : "";
+    const shift = readShift(body.shift);
 
     if (body.action === "join") {
       if (!(await tablesBelongToVenue(tableIds, identity.venueId))) {
@@ -26,6 +33,7 @@ export async function POST(request: Request) {
       }
       await joinTablesForDate({
         date,
+        shift,
         tableIds,
         venueId: identity.venueId,
       });
@@ -36,7 +44,7 @@ export async function POST(request: Request) {
       if (!(await tablesBelongToVenue(tableIds, identity.venueId))) {
         return privateJson({ error: "Esas mesas no son de este bar" }, { status: 404 });
       }
-      await splitTablesForDate(date, tableIds);
+      await splitTablesForDate(date, shift, tableIds);
       return privateJson({ ok: true });
     }
 
@@ -51,7 +59,7 @@ export async function POST(request: Request) {
       if (!(await tablesBelongToVenue([tableId], identity.venueId))) {
         return privateJson({ error: "Esa mesa no es de este bar" }, { status: 404 });
       }
-      await placeTableForDate({ date, tableId, x, y, orientation });
+      await placeTableForDate({ date, shift, tableId, x, y, orientation });
       return privateJson({ ok: true });
     }
 
@@ -85,7 +93,7 @@ export async function POST(request: Request) {
       ) {
         return privateJson({ error: "Esas mesas no son de este bar" }, { status: 404 });
       }
-      await placeJoinedTablesForDate({ date, groupId, tables });
+      await placeJoinedTablesForDate({ date, shift, groupId, tables });
       return privateJson({ ok: true });
     }
 
@@ -94,7 +102,7 @@ export async function POST(request: Request) {
     console.error("POST /api/daily-layout", error);
     const message =
       error instanceof Error ? error.message : "No se pudo guardar el plano del día";
-    const status = /Selecciona|mismo salón|Fecha|Salón|grupo|posición|junta/.test(message)
+    const status = /Selecciona|mismo salón|Fecha|Salón|grupo|posición|junta|Elige/.test(message)
       ? 400
       : 500;
     return privateJson({ error: message }, { status });

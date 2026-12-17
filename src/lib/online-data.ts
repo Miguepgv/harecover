@@ -745,7 +745,6 @@ export async function saveOnlineCutoffs(
 }
 
 export async function openSlotsForDate(venueId: string, date: string, pax: number) {
-  const floor = await getFloorState(venueId, date);
   const reservations = await getReservationsForDate(date, venueId);
   const blocks = await blockedTableIds(venueId, date);
   const cutoffs = await getOnlineCutoffs(venueId);
@@ -759,8 +758,9 @@ export async function openSlotsForDate(venueId: string, date: string, pax: numbe
     reason: "open" | "busy" | "capacity" | "phone";
   }> = [];
   const notices: string[] = [];
-  const fits = canSeatPax(floor.tables, floor.combinations, pax, blocks.blocked);
   for (const shift of shifts) {
+    const floor = await getFloorState(venueId, date, shift);
+    const fits = canSeatPax(floor.tables, floor.combinations, pax, blocks.blocked);
     const rule = await shiftForDate(venueId, date, shift);
     if (!rule?.is_open) continue;
     const cutoff = shift === "day" ? cutoffs.day : cutoffs.night;
@@ -831,7 +831,7 @@ export async function createOnlineReservation(
   if (date === madridToday() && cutoff && madridClockMinutes() >= timeToMinutes(cutoff)) {
     throw new Error(phoneOnlyMessage(shift, cutoff));
   }
-  const floor = await getFloorState(venue.id, date);
+  const floor = await getFloorState(venue.id, date, shift);
   const reservations = await getReservationsForDate(date, venue.id);
   const blocks = await blockedTableIds(venue.id, date);
   const tableIds = assignOnlineTables({

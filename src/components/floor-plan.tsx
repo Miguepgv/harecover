@@ -244,7 +244,17 @@ export function FloorPlan({
   const placedTables = useMemo(
     () =>
       localTables.map((table) => {
-        if (variant !== "day") return table;
+        if (variant !== "day") {
+          return {
+            ...table,
+            x: Number(table.x),
+            y: Number(table.y),
+            daily_x: null,
+            daily_y: null,
+            daily_group_id: null,
+            daily_orientation: null,
+          };
+        }
         const orientation = table.daily_orientation ?? table.orientation;
         const dims = table.daily_orientation
           ? dimensionsForPreset(table.size_preset, table.shape, orientation)
@@ -262,9 +272,11 @@ export function FloorPlan({
   );
   const roomTables = useMemo(
     () =>
-      placedTables.filter(
-        (t) => t.room_id === roomId && !(editMode && t.service_date),
-      ),
+      placedTables.filter((table) => {
+        if (table.room_id !== roomId) return false;
+        if (editMode && table.service_date) return false;
+        return true;
+      }),
     [placedTables, roomId, editMode],
   );
   const selectedJoinSize = useMemo(() => {
@@ -305,6 +317,10 @@ export function FloorPlan({
         };
       });
   }, [room, roomTables, variant]);
+
+  useEffect(() => {
+    pendingPosRef.current.clear();
+  }, [shift, date]);
 
   useEffect(() => {
     // Do not depend on `drag`: clearing drag must not re-apply old props.
@@ -747,7 +763,12 @@ export function FloorPlan({
           shape: "square",
           min_seats: 2,
           seats: 4,
-          ...(serviceDate ? { service_date: serviceDate } : {}),
+          ...(serviceDate
+            ? {
+                service_date: serviceDate,
+                service_shift: shift === "day" ? "day" : "night",
+              }
+            : {}),
         }),
       });
       if (!res.ok) {
@@ -998,6 +1019,7 @@ export function FloorPlan({
         body: JSON.stringify({
           action: "move",
           date,
+          shift: shift === "day" ? "day" : "night",
           table_id: table.id,
           x: table.x,
           y: table.y,
@@ -1023,8 +1045,8 @@ export function FloorPlan({
     const names = extras.map((table) => table.label).join(", ");
     const ok = window.confirm(
       extras.length === 1
-        ? `¿Quitar la mesa ${names} de hoy? El plano habitual no cambia.`
-        : `¿Quitar las mesas ${names} de hoy? El plano habitual no cambia.`,
+        ? `¿Quitar la mesa ${names} de este turno? El otro turno y el plano habitual no cambian.`
+        : `¿Quitar las mesas ${names} de este turno? El otro turno y el plano habitual no cambian.`,
     );
     if (!ok) return;
     setBusy(true);
@@ -1064,6 +1086,7 @@ export function FloorPlan({
         body: JSON.stringify({
           action: "place",
           date,
+          shift: shift === "day" ? "day" : "night",
           group_id: groupId,
           tables,
           venue_id: venueId,
@@ -1118,6 +1141,7 @@ export function FloorPlan({
         body: JSON.stringify({
           action: "join",
           date,
+          shift: shift === "day" ? "day" : "night",
           table_ids: selectedIds,
           venue_id: venueId,
         }),
@@ -1146,6 +1170,7 @@ export function FloorPlan({
         body: JSON.stringify({
           action: "split",
           date,
+          shift: shift === "day" ? "day" : "night",
           table_ids: selectedIds,
           venue_id: venueId,
         }),
@@ -1480,7 +1505,7 @@ export function FloorPlan({
               {selectedDayTable && (
                 <div className="flex items-center gap-2">
                   <Input
-                    aria-label="Nombre o número de la mesa de hoy"
+                    aria-label="Nombre o número de la mesa de este turno"
                     value={dayName}
                     maxLength={24}
                     placeholder="Nombre"
@@ -1519,7 +1544,7 @@ export function FloorPlan({
                   disabled={busy}
                 >
                   <Trash2 className="size-4" />
-                  Quitar de hoy
+                  Quitar del turno
                 </Button>
               )}
               <Button
@@ -1562,10 +1587,10 @@ export function FloorPlan({
               </Button>
               <p className="max-w-xs text-sm text-muted-foreground">
                 {layoutMode
-                  ? `Mover mesas del ${formatDay(date)}. Arrastra cualquiera. Las que están juntas se mueven a la vez. Solo cambia este día.`
+                  ? `Mover mesas del ${formatDay(date)}, ${shift === "night" ? "noche" : "mediodía"}. Arrastra cualquiera. Las que están juntas se mueven a la vez. El otro turno no cambia.`
                   : blockMode
                     ? `Bloquear mesas del ${formatDay(date)}. Pulsa una mesa para cerrarla o abrirla solo ese día.`
-                    : `Plano del ${formatDay(date)}. Nueva mesa solo sale este día. Pulsa Mover mesas para arrastrar cualquiera.`}
+                    : `Plano del ${formatDay(date)}, ${shift === "night" ? "noche" : "mediodía"}. Nueva mesa y los movimientos solo valen para este turno.`}
                 {tableError && !editMode && (
                   <span className="mt-1 block text-sm text-destructive" role="alert">
                     {tableError}
@@ -2001,7 +2026,7 @@ export function FloorPlan({
                       </span>
                       {table.service_date && (
                         <span className="text-[9px] font-medium uppercase tracking-wide opacity-70">
-                          hoy
+                          {table.service_shift === "night" ? "noche" : "día"}
                         </span>
                       )}
                       {table.height_preset === "high" && (
