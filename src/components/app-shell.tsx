@@ -19,12 +19,12 @@ import {
 } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useRestaurantData } from "@/hooks/use-restaurant-data";
-import { shiftForTime, type ServiceShift } from "@/lib/time";
+import { currentServiceShift, shiftForTime, type ServiceShift } from "@/lib/time";
 import type { DiningTable, Reservation, ReservationStatus } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 export function AppShell() {
-  const [shift, setShift] = useState<ServiceShift>("night");
+  const [shift, setShift] = useState<ServiceShift>(currentServiceShift);
   const {
     date,
     setDate,

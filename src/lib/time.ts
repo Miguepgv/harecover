@@ -25,6 +25,19 @@ export function shiftForTime(value: string): ServiceShift {
   return timeToMinutes(value) >= NIGHT_START_MINUTES ? "night" : "day";
 }
 
+/** Mediodía hasta las 17:00 en España. A partir de esa hora, noche. */
+export function currentServiceShift(now = new Date()): ServiceShift {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/Madrid",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(now);
+  const hour = Number(parts.find((part) => part.type === "hour")?.value ?? "0");
+  const minute = Number(parts.find((part) => part.type === "minute")?.value ?? "0");
+  return hour * 60 + minute >= NIGHT_START_MINUTES ? "night" : "day";
+}
+
 export function shiftLabel(shift: ServiceShift) {
   return shift === "day" ? "Día" : "Noche";
 }

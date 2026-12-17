@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Link2,
   ListChecks,
@@ -227,6 +227,8 @@ export function FloorPlan({
   const [numberQuery, setNumberQuery] = useState("");
   const [dayName, setDayName] = useState("");
   const canvasRef = useRef<HTMLDivElement>(null);
+  const scrollerRef = useRef<HTMLDivElement>(null);
+  const [floorFit, setFloorFit] = useState(1);
   const dragRef = useRef<DragState | null>(null);
   /** Positions we just saved; win over stale floor refreshes until server catches up. */
   const pendingPosRef = useRef(new Map<string, { x: number; y: number }>());
@@ -241,6 +243,26 @@ export function FloorPlan({
     : rooms[0]?.id;
 
   const room = rooms.find((r) => r.id === roomId);
+
+  useLayoutEffect(() => {
+    const el = scrollerRef.current;
+    if (!el || !room) return;
+    const update = () => {
+      const styles = getComputedStyle(el);
+      const pad =
+        (parseFloat(styles.paddingLeft) || 0) + (parseFloat(styles.paddingRight) || 0);
+      const available = el.clientWidth - pad;
+      const width = Number(room.width);
+      if (available <= 0 || width <= 0) return;
+      const next =
+        available < 720 && available < width ? available / width : 1;
+      setFloorFit((current) => (Math.abs(current - next) < 0.01 ? current : next));
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [room]);
   const placedTables = useMemo(
     () =>
       localTables.map((table) => {
@@ -1809,7 +1831,10 @@ export function FloorPlan({
         </div>
       ) : (
         <div className="flex min-h-0 w-full min-w-0 flex-1 items-stretch gap-2">
-        <div className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-x-contain rounded-2xl border border-[var(--line)] bg-[var(--floor)] p-2 shadow-inner sm:p-3">
+        <div
+          ref={scrollerRef}
+          className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-x-contain rounded-2xl border border-[var(--line)] bg-[var(--floor)] p-2 shadow-inner sm:p-3"
+        >
           <div
             ref={canvasRef}
             className={cn(
@@ -1817,8 +1842,8 @@ export function FloorPlan({
               (editMode || layoutMode) && "touch-none",
             )}
             style={{
-              width: Number(room.width),
-              height: Number(room.height),
+              width: Number(room.width) * floorFit,
+              height: Number(room.height) * floorFit,
               backgroundImage:
                 "linear-gradient(to right, color-mix(in oklab, var(--line) 55%, transparent) 1px, transparent 1px), linear-gradient(to bottom, color-mix(in oklab, var(--line) 55%, transparent) 1px, transparent 1px)",
               backgroundSize: "28px 28px",
