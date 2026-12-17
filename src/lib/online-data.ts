@@ -137,6 +137,9 @@ export async function blockedTableIds(
 export type CalendarShift = {
   is_open: boolean;
   custom: boolean;
+  opens_at: string;
+  closes_at: string;
+  slots: string[];
 };
 
 export type CalendarDay = {
@@ -195,10 +198,48 @@ function calendarShift(
       row.service_date == null && row.weekday === weekday && row.shift === shift,
   );
   const chosen = dated ?? weekly;
+  if (!chosen) {
+    const opens = shift === "day" ? "13:00" : "20:00";
+    const closes = shift === "day" ? "16:30" : "23:00";
+    return {
+      is_open: false,
+      custom: false,
+      opens_at: opens,
+      closes_at: closes,
+      slots: slotsInWindow(opens, closes, shift),
+    };
+  }
+  const rule = asRule(chosen, weekday);
   return {
-    is_open: Boolean(chosen?.is_open),
+    is_open: rule.is_open,
     custom: Boolean(dated),
+    opens_at: rule.opens_at,
+    closes_at: rule.closes_at,
+    slots: rule.slots,
   };
+}
+
+export async function saveDateSlots(
+  venueId: string,
+  date: string,
+  shift: ServiceShift,
+  slots: string[],
+): Promise<void> {
+  const current = await shiftForDate(venueId, date, shift);
+  const opens = normalizeTime(current?.opens_at ?? (shift === "day" ? "13:00" : "20:00"));
+  const closes = normalizeTime(current?.closes_at ?? (shift === "day" ? "16:30" : "23:00"));
+  const allowed = new Set(slotsInWindow(opens, closes, shift));
+  const clean = [...new Set(slots.map((slot) => normalizeTime(slot)))]
+    .filter((slot) => allowed.has(slot))
+    .sort();
+  await sql(
+    `insert into online_shifts
+      (venue_id, service_date, shift, is_open, opens_at, closes_at, slots)
+     values ($1, $2, $3, $4, $5, $6, $7)
+     on conflict (venue_id, service_date, shift) where service_date is not null
+     do update set slots = excluded.slots`,
+    [venueId, date, shift, current?.is_open ?? false, opens, closes, clean],
+  );
 }
 
 export async function saveDateShift(
@@ -207,6 +248,19 @@ export async function saveDateShift(
   shift: ServiceShift,
   isOpen: boolean,
 ): Promise<void> {
+  const existing = await sql<{ id: string }>(
+    `select id from online_shifts
+     where venue_id = $1 and service_date = $2::date and shift = $3`,
+    [venueId, date, shift],
+  );
+  if (existing.length > 0) {
+    await sql(
+      `update online_shifts set is_open = $4
+       where venue_id = $1 and service_date = $2::date and shift = $3`,
+      [venueId, date, shift, isOpen],
+    );
+    return;
+  }
   const weekday = isoWeekday(date);
   const template = await sql<ShiftRow>(
     `select weekday, service_date, shift, is_open, opens_at, closes_at, slots

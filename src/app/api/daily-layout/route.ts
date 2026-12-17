@@ -2,6 +2,7 @@ import { privateJson, requireBar } from "@/lib/auth";
 import {
   joinTablesForDate,
   placeJoinedTablesForDate,
+  placeTableForDate,
   splitTablesForDate,
   tablesBelongToVenue,
 } from "@/lib/data";
@@ -36,6 +37,21 @@ export async function POST(request: Request) {
         return privateJson({ error: "Esas mesas no son de este bar" }, { status: 404 });
       }
       await splitTablesForDate(date, tableIds);
+      return privateJson({ ok: true });
+    }
+
+    if (body.action === "move") {
+      const tableId = typeof body.table_id === "string" ? body.table_id : "";
+      const x = Number(body.x);
+      const y = Number(body.y);
+      const orientation =
+        body.orientation === "vertical" || body.orientation === "horizontal"
+          ? body.orientation
+          : null;
+      if (!(await tablesBelongToVenue([tableId], identity.venueId))) {
+        return privateJson({ error: "Esa mesa no es de este bar" }, { status: 404 });
+      }
+      await placeTableForDate({ date, tableId, x, y, orientation });
       return privateJson({ ok: true });
     }
 
@@ -78,7 +94,7 @@ export async function POST(request: Request) {
     console.error("POST /api/daily-layout", error);
     const message =
       error instanceof Error ? error.message : "No se pudo guardar el plano del día";
-    const status = /Selecciona|mismo salón|Fecha|Salón|grupo|posición/.test(message)
+    const status = /Selecciona|mismo salón|Fecha|Salón|grupo|posición|junta/.test(message)
       ? 400
       : 500;
     return privateJson({ error: message }, { status });

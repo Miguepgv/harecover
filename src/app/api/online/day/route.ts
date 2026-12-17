@@ -1,5 +1,10 @@
 import { privateJson, requireBar } from "@/lib/auth";
-import { clearDateShifts, loadCalendar, saveDateShift } from "@/lib/online-data";
+import {
+  clearDateShifts,
+  loadCalendar,
+  saveDateShift,
+  saveDateSlots,
+} from "@/lib/online-data";
 import type { ServiceShift } from "@/lib/time";
 
 export const runtime = "nodejs";
@@ -13,6 +18,7 @@ export async function POST(request: Request) {
       date?: string;
       shift?: ServiceShift;
       is_open?: boolean;
+      slots?: unknown;
       clear?: boolean;
     };
     const date = body.date?.slice(0, 10) ?? "";
@@ -21,6 +27,12 @@ export async function POST(request: Request) {
     }
     if (body.clear) {
       await clearDateShifts(identity.venueId, date);
+    } else if (
+      (body.shift === "day" || body.shift === "night") &&
+      Array.isArray(body.slots)
+    ) {
+      const slots = body.slots.filter((slot): slot is string => typeof slot === "string");
+      await saveDateSlots(identity.venueId, date, body.shift, slots);
     } else if (body.shift === "day" || body.shift === "night") {
       await saveDateShift(identity.venueId, date, body.shift, Boolean(body.is_open));
     } else {

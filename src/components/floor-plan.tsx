@@ -225,6 +225,7 @@ export function FloorPlan({
   const [selectedFixtureId, setSelectedFixtureId] = useState<string | null>(null);
   const [tableError, setTableError] = useState<string | null>(null);
   const [numberQuery, setNumberQuery] = useState("");
+  const [dayName, setDayName] = useState("");
   const canvasRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<DragState | null>(null);
   /** Positions we just saved; win over stale floor refreshes until server catches up. */
@@ -260,9 +261,20 @@ export function FloorPlan({
     [localTables, variant],
   );
   const roomTables = useMemo(
-    () => placedTables.filter((t) => t.room_id === roomId),
-    [placedTables, roomId],
+    () =>
+      placedTables.filter(
+        (t) => t.room_id === roomId && !(editMode && t.service_date),
+      ),
+    [placedTables, roomId, editMode],
   );
+  const selectedJoinSize = useMemo(() => {
+    const seed = roomTables.find(
+      (table) => selectedIds.includes(table.id) && table.daily_group_id,
+    );
+    if (!seed?.daily_group_id) return 0;
+    return roomTables.filter((table) => table.daily_group_id === seed.daily_group_id)
+      .length;
+  }, [roomTables, selectedIds]);
   const roomFixtures = useMemo(
     () => localFixtures.filter((fixture) => fixture.room_id === roomId),
     [localFixtures, roomId],
@@ -452,18 +464,13 @@ export function FloorPlan({
       setEditingTableId(null);
       setSelectedFixtureId(null);
       if (blockMode) return;
-      if (
-        layoutMode &&
-        table.daily_group_id &&
-        !comboPick &&
-        !moving &&
-        room
-      ) {
+      if (layoutMode && !comboPick && !moving && room) {
         const groupId = table.daily_group_id;
-        const members = roomTables.filter(
-          (item) => item.daily_group_id === groupId,
-        );
-        if (members.length < 2) return;
+        const grouped = groupId
+          ? roomTables.filter((item) => item.daily_group_id === groupId)
+          : [];
+        const movingGroup = grouped.length >= 2;
+        const members = movingGroup ? grouped : [table];
         event.preventDefault();
         event.currentTarget.setPointerCapture(event.pointerId);
         setActionTableId(null);
@@ -549,7 +556,8 @@ export function FloorPlan({
                 item.shape === "rect" ? (item.daily_orientation ?? null) : null,
             };
           });
-          void saveDailyPlaces(groupId, placed);
+          if (movingGroup && groupId) void saveDailyPlaces(groupId, placed);
+          else if (placed[0]) void saveSoloPlace(placed[0]);
         };
 
         window.addEventListener("pointermove", onMove);
@@ -723,11 +731,11 @@ export function FloorPlan({
     }
   }
 
-  async function addTable() {
+  async function addTable(serviceDate?: string) {
     if (!roomId) return;
     setBusy(true);
     try {
-      await fetch("/api/tables", {
+      const res = await fetch("/api/tables", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -739,8 +747,21 @@ export function FloorPlan({
           shape: "square",
           min_seats: 2,
           seats: 4,
+          ...(serviceDate ? { service_date: serviceDate } : {}),
         }),
       });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        window.alert(body.error || "No se pudo crear la mesa");
+        return;
+      }
+      const created = (await res.json()) as DiningTable;
+      if (serviceDate) {
+        setLayoutMode(true);
+        setMoving(null);
+        setActionTableId(null);
+        setSelectedIds([created.id]);
+      }
       await onRefresh();
     } finally {
       setBusy(false);
@@ -962,6 +983,69 @@ export function FloorPlan({
     await removeRoom(roomId, room.name);
   }
 
+  async function saveSoloPlace(table: {
+    id: string;
+    x: number;
+    y: number;
+    orientation: DiningTable["orientation"] | null;
+  }) {
+    if (!date) return;
+    setBusy(true);
+    try {
+      const res = await fetch("/api/daily-layout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "move",
+          date,
+          table_id: table.id,
+          x: table.x,
+          y: table.y,
+          orientation: table.orientation,
+          venue_id: venueId,
+        }),
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        window.alert(body.error || "No se pudo mover la mesa");
+      }
+      await onRefresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteDayTables() {
+    const extras = roomTables.filter(
+      (table) => selectedIds.includes(table.id) && table.service_date,
+    );
+    if (extras.length === 0) return;
+    const names = extras.map((table) => table.label).join(", ");
+    const ok = window.confirm(
+      extras.length === 1
+        ? `¿Quitar la mesa ${names} de hoy? El plano habitual no cambia.`
+        : `¿Quitar las mesas ${names} de hoy? El plano habitual no cambia.`,
+    );
+    if (!ok) return;
+    setBusy(true);
+    try {
+      for (const table of extras) {
+        const res = await fetch(`/api/tables/${table.id}`, { method: "DELETE" });
+        if (!res.ok) {
+          const body = (await res.json().catch(() => ({}))) as { error?: string };
+          window.alert(body.error || "No se pudo quitar la mesa");
+          return;
+        }
+      }
+      setSelectedIds((prev) =>
+        prev.filter((id) => !extras.some((table) => table.id === id)),
+      );
+      await onRefresh();
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function saveDailyPlaces(
     groupId: string,
     tables: Array<{
@@ -1111,7 +1195,7 @@ export function FloorPlan({
         (table) => !ids.has(table.id) && table.label === patch.label,
       );
       if (taken) {
-        const message = `El número ${patch.label} ya lo tiene otra mesa. Elige otro.`;
+        const message = `El nombre ${patch.label} ya lo tiene otra mesa. Elige otro.`;
         setTableError(message);
         window.alert(message);
         return;
@@ -1187,6 +1271,12 @@ export function FloorPlan({
     (table) => selectedIds.includes(table.id) && table.room_id === roomId,
   );
   const selectedTable = selectedTables.length === 1 ? selectedTables[0] : null;
+  const selectedDayTable =
+    variant === "day" && selectedTable?.service_date ? selectedTable : null;
+
+  useEffect(() => {
+    setDayName(selectedDayTable?.label ?? "");
+  }, [selectedDayTable?.id, selectedDayTable?.label]);
   function sharedTableValue<T>(pick: (table: DiningTable) => T): T | null {
     if (selectedTables.length === 0) return null;
     const first = pick(selectedTables[0]);
@@ -1380,6 +1470,61 @@ export function FloorPlan({
               <Button
                 type="button"
                 size="sm"
+                variant="outline"
+                onClick={() => void addTable(date)}
+                disabled={busy || !roomId || !date}
+              >
+                <Plus className="size-4" />
+                Nueva mesa
+              </Button>
+              {selectedDayTable && (
+                <div className="flex items-center gap-2">
+                  <Input
+                    aria-label="Nombre o número de la mesa de hoy"
+                    value={dayName}
+                    maxLength={24}
+                    placeholder="Nombre"
+                    onChange={(event) => setDayName(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key !== "Enter") return;
+                      event.preventDefault();
+                      const name = dayName.trim();
+                      if (!name || name === selectedDayTable.label) return;
+                      void applyTablePatch({ label: name });
+                    }}
+                    className="h-8 w-28"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={
+                      busy ||
+                      !dayName.trim() ||
+                      dayName.trim() === selectedDayTable.label
+                    }
+                    onClick={() => void applyTablePatch({ label: dayName.trim() })}
+                  >
+                    Guardar nombre
+                  </Button>
+                </div>
+              )}
+              {roomTables.some(
+                (table) => selectedIds.includes(table.id) && table.service_date,
+              ) && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => void deleteDayTables()}
+                  disabled={busy}
+                >
+                  <Trash2 className="size-4" />
+                  Quitar de hoy
+                </Button>
+              )}
+              <Button
+                type="button"
+                size="sm"
                 variant={blockMode ? "default" : "outline"}
                 aria-pressed={blockMode}
                 onClick={() => {
@@ -1410,24 +1555,17 @@ export function FloorPlan({
                 size="sm"
                 variant="outline"
                 onClick={() => void rotateSelectedGroup()}
-                disabled={
-                  busy ||
-                  !layoutMode ||
-                  !roomTables.some(
-                    (table) =>
-                      selectedIds.includes(table.id) && table.daily_group_id,
-                  )
-                }
+                disabled={busy || !layoutMode || selectedJoinSize < 2}
               >
                 <RotateCw className="size-4" />
                 Girar
               </Button>
               <p className="max-w-xs text-sm text-muted-foreground">
                 {layoutMode
-                  ? `Mover mesas del ${formatDay(date)}. Arrastra un grupo junto y, si quieres, pulsa Girar. Solo cambia este día.`
+                  ? `Mover mesas del ${formatDay(date)}. Arrastra cualquiera. Las que están juntas se mueven a la vez. Solo cambia este día.`
                   : blockMode
                     ? `Bloquear mesas del ${formatDay(date)}. Pulsa una mesa para cerrarla o abrirla solo ese día.`
-                    : `Plano del ${formatDay(date)}. Pulsa una mesa libre, o una que ya tenga turno si han pasado 2 horas. El panel de esa mesa sale al lado.`}
+                    : `Plano del ${formatDay(date)}. Nueva mesa solo sale este día. Pulsa Mover mesas para arrastrar cualquiera.`}
                 {tableError && !editMode && (
                   <span className="mt-1 block text-sm text-destructive" role="alert">
                     {tableError}
@@ -1454,13 +1592,7 @@ export function FloorPlan({
                 size="sm"
                 variant="outline"
                 onClick={() => void splitSelectedForDay()}
-                disabled={
-                  busy ||
-                  !roomTables.some(
-                    (table) =>
-                      selectedIds.includes(table.id) && table.daily_group_id,
-                  )
-                }
+                disabled={busy || selectedJoinSize < 2}
               >
                 <Unlink className="size-4" />
                 Separar
@@ -1476,7 +1608,7 @@ export function FloorPlan({
 
       {editMode && (
         <div className="flex flex-wrap items-end gap-2 rounded-xl border border-[var(--line)] bg-white/80 p-3">
-          <Button type="button" size="sm" onClick={addTable} disabled={busy || !roomId}>
+          <Button type="button" size="sm" onClick={() => void addTable()} disabled={busy || !roomId}>
             <Plus className="size-4" />
             Nueva mesa
           </Button>
@@ -1762,7 +1894,7 @@ export function FloorPlan({
                   onMouseLeave={() => setHoverReservationId(null)}
                   onClick={() => {
                     if (comboPick) {
-                      comboPick.onToggle(table.id);
+                      if (!table.service_date) comboPick.onToggle(table.id);
                       return;
                     }
                     if (editMode) return;
@@ -1770,7 +1902,7 @@ export function FloorPlan({
                       void toggleDayBlock(table.id);
                       return;
                     }
-                    if (layoutMode && table.daily_group_id) return;
+                    if (layoutMode) return;
                     if (moving) {
                       toggleMoveTable(table.id);
                       return;
@@ -1824,8 +1956,7 @@ export function FloorPlan({
                       blocked ||
                       (!editMode && !layoutMode && reservation)) &&
                       "cursor-pointer",
-                    ((editMode && !comboPick) ||
-                      (layoutMode && !!table.daily_group_id)) &&
+                    ((editMode && !comboPick) || layoutMode) &&
                       "cursor-grab active:cursor-grabbing",
                   )}
                   style={{ left, top, width, height }}
@@ -1868,6 +1999,11 @@ export function FloorPlan({
                       <span className="text-sm font-semibold leading-none sm:text-base">
                         {table.label}
                       </span>
+                      {table.service_date && (
+                        <span className="text-[9px] font-medium uppercase tracking-wide opacity-70">
+                          hoy
+                        </span>
+                      )}
                       {table.height_preset === "high" && (
                         <span className="text-[9px] font-medium uppercase tracking-wide opacity-70">
                           alta

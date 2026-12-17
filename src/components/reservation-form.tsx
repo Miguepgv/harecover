@@ -161,8 +161,12 @@ export function ReservationForm({
   blockedTableIds?: string[];
 }) {
   const [guestName, setGuestName] = useState(initial?.guest_name ?? "");
+  const [reservationDate, setReservationDate] = useState(
+    initial?.reservation_date?.slice(0, 10) ?? date,
+  );
   const [time, setTime] = useState(initial?.reservation_time ?? "20:00");
   const [pax, setPax] = useState(initial?.pax ?? 2);
+  const [paxDraft, setPaxDraft] = useState(String(initial?.pax ?? 2));
   const [phone, setPhone] = useState(initial?.phone ?? "");
   const [email, setEmail] = useState(initial?.email ?? "");
   const [notes, setNotes] = useState(initial?.notes ?? "");
@@ -263,7 +267,7 @@ export function ReservationForm({
   function gapFor(ids: string[], at = time) {
     return turnGapMessage({
       reservations: reservations ?? [],
-      date,
+      date: reservationDate,
       time: at,
       tableIds: ids,
       ignoreId: initial?.id,
@@ -315,7 +319,7 @@ export function ReservationForm({
     setError(null);
     try {
       const payload = {
-        reservation_date: date,
+        reservation_date: reservationDate,
         reservation_time: time,
         guest_name: guestName,
         phone,
@@ -348,6 +352,8 @@ export function ReservationForm({
         setEmail("");
         setNotes("");
         setPax(2);
+        setPaxDraft("2");
+        setReservationDate(date);
         setPreferredTableId("");
         setTableIds([]);
         setCustomer(null);
@@ -378,11 +384,29 @@ export function ReservationForm({
     >
       <div className={splitCards ? card : "contents"}>
         {splitCards && (
-          <h2 className="mb-3 font-[family-name:var(--font-display)] text-lg">
-            Nueva reserva rápida
-          </h2>
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-[family-name:var(--font-display)] text-lg">
+              Nueva reserva rápida
+            </h2>
+            <Button
+              type="submit"
+              disabled={saving || !guestName.trim() || !bookedBy.trim()}
+            >
+              {saving ? "Guardando..." : "Crear reserva"}
+            </Button>
+          </div>
         )}
         <div className="grid gap-3 sm:grid-cols-2">
+        <div className="grid gap-1.5 sm:col-span-2">
+          <Label htmlFor="reservation-date">Día</Label>
+          <Input
+            id="reservation-date"
+            type="date"
+            required
+            value={reservationDate}
+            onChange={(event) => setReservationDate(event.target.value)}
+          />
+        </div>
         <div className="grid gap-1.5">
           <Label htmlFor="guest">Nombre</Label>
           <Input
@@ -449,21 +473,43 @@ export function ReservationForm({
         </div>
         <div className="grid gap-1.5">
           <Label htmlFor="pax">Comensales</Label>
-          <Select
-            value={String(pax)}
-            onValueChange={(value) => setPax(Number(value))}
-          >
-            <SelectTrigger id="pax" className="w-full">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {paxChoices(pax).map((value) => (
-                <SelectItem key={value} value={value}>
-                  {value}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <div className="flex gap-2">
+            <Select
+              value={String(pax)}
+              onValueChange={(value) => {
+                setPax(Number(value));
+                setPaxDraft(value);
+              }}
+            >
+              <SelectTrigger id="pax" className="min-w-0 flex-1">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {paxChoices(pax).map((value) => (
+                  <SelectItem key={value} value={value}>
+                    {value}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Input
+              id="pax-manual"
+              inputMode="numeric"
+              aria-label="Comensales a mano"
+              placeholder="A mano"
+              value={paxDraft}
+              onChange={(event) => {
+                const digits = event.target.value.replace(/\D/g, "").slice(0, 3);
+                setPaxDraft(digits);
+                if (digits) setPax(Number(digits));
+              }}
+              onBlur={() => {
+                if (!paxDraft || Number(paxDraft) < 1) setPaxDraft(String(pax));
+              }}
+              className="w-20"
+              title="Escribe el número si son más de 20"
+            />
+          </div>
         </div>
         <div className="grid gap-1.5 sm:col-span-2">
           <Label htmlFor="booked-by">Quién apunta</Label>

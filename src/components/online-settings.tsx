@@ -103,6 +103,7 @@ export function OnlineSettings({
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [openDate, setOpenDate] = useState<string | null>(null);
 
   useEffect(() => {
     setForever(foreverBlockedIds);
@@ -200,6 +201,31 @@ export function OnlineSettings({
       );
     } catch (err) {
       setError(err instanceof Error ? err.message : "No se pudo guardar el día");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function toggleDateSlot(day: CalendarDay, shift: "day" | "night", slot: string) {
+    const current = shift === "day" ? day.day : day.night;
+    const slots = current.slots.includes(slot)
+      ? current.slots.filter((item) => item !== slot)
+      : [...current.slots, slot];
+    setBusy(`${day.date}-${shift}-slots`);
+    setError(null);
+    setMessage(null);
+    try {
+      const res = await fetch("/api/online/day", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ date: day.date, shift, slots }),
+      });
+      const body = (await res.json()) as { days?: CalendarDay[]; error?: string };
+      if (!res.ok) throw new Error(body.error || "No se pudo guardar la hora");
+      setDays(body.days ?? []);
+      setMessage(`${day.label}: horas de ${shift === "day" ? "mediodía" : "noche"} guardadas solo para ese día.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "No se pudo guardar la hora");
     } finally {
       setBusy(null);
     }
@@ -358,9 +384,9 @@ export function OnlineSettings({
         onSubmit={saveCutoff}
         className="rounded-3xl border border-[var(--line)] bg-white/80 p-4 shadow-sm"
       >
-        <h3 className="text-base font-medium">Hora límite para reservar online</h3>
+        <h3 className="text-base font-medium">Hora máxima de reserva</h3>
         <p className="mt-1 text-sm text-muted-foreground">
-          A partir de esa hora, el turno de hoy solo se reserva por teléfono. Otro día sigue abierto online.
+          Mediodía y noche por separado. Si pones las 13:00 en mediodía, a partir de esa hora ya no se puede reservar online para el turno de hoy. Otro día sigue abierto.
         </p>
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
           {(
@@ -388,14 +414,14 @@ export function OnlineSettings({
           ))}
         </div>
         <Button className="mt-3" type="submit" disabled={busy !== null}>
-          {busy === "cutoff" ? "Guardando..." : "Guardar hora límite"}
+          {busy === "cutoff" ? "Guardando..." : "Guardar hora máxima"}
         </Button>
       </form>
 
       <div className="rounded-3xl border border-[var(--line)] bg-white/80 p-4 shadow-sm">
         <h3 className="text-base font-medium">Días y turnos</h3>
         <p className="mt-1 text-sm text-muted-foreground">
-          Cada fila es una fecha. Si el 24 de diciembre cierras, quita el día, la noche o los dos. Ese día queda cerrado aunque el horario de siempre lo tenga abierto.
+          Entra en cada fecha con Horas. El 24, por ejemplo, quita las 14:00 y las 14:30 y el resto de días no cambia. Día y Noche cierran el turno entero.
         </p>
         <div className="mt-3 flex items-center justify-between gap-2">
           <Button type="button" variant="outline" onClick={() => setMonth((value) => shiftMonth(value, -1))}>
@@ -413,7 +439,7 @@ export function OnlineSettings({
               <div key={day.date} className="rounded-2xl border border-[var(--line)] px-3 py-2">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <p className="min-w-0 capitalize font-medium">{day.label}</p>
-                  <div className="flex gap-4 text-sm">
+                  <div className="flex flex-wrap items-center gap-4 text-sm">
                     {(["day", "night"] as const).map((shift) => {
                       const open = shift === "day" ? day.day.is_open : day.night.is_open;
                       return (
@@ -430,8 +456,61 @@ export function OnlineSettings({
                         </label>
                       );
                     })}
+                    <button
+                      type="button"
+                      className={cn(
+                        "rounded-full border px-3 py-1",
+                        openDate === day.date
+                          ? "border-[var(--brand)] bg-[var(--brand)] text-white"
+                          : "border-[var(--line)] bg-white",
+                      )}
+                      aria-expanded={openDate === day.date}
+                      onClick={() =>
+                        setOpenDate((current) => (current === day.date ? null : day.date))
+                      }
+                    >
+                      Horas
+                    </button>
                   </div>
                 </div>
+                {openDate === day.date && (
+                  <div className="mt-3 grid gap-3">
+                    {(["day", "night"] as const).map((shift) => {
+                      const info = shift === "day" ? day.day : day.night;
+                      const choices = slotsInWindow(info.opens_at, info.closes_at, shift);
+                      return (
+                        <div key={shift}>
+                          <p className="text-xs font-medium text-muted-foreground">
+                            {shift === "day" ? "Mediodía" : "Noche"}
+                            {!info.is_open ? " · turno cerrado" : ""}
+                          </p>
+                          <div className="mt-1 flex flex-wrap gap-2">
+                            {choices.map((slot) => {
+                              const on = info.slots.includes(slot);
+                              return (
+                                <button
+                                  key={slot}
+                                  type="button"
+                                  aria-pressed={on}
+                                  disabled={busy !== null}
+                                  onClick={() => void toggleDateSlot(day, shift, slot)}
+                                  className={cn(
+                                    "rounded-full border px-3 py-1 text-sm",
+                                    on
+                                      ? "border-[var(--brand)] bg-[var(--brand)] text-white"
+                                      : "border-[var(--line)] bg-white line-through text-muted-foreground",
+                                  )}
+                                >
+                                  {slot}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
                 {changed && (
                   <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
                     <span>Cambiado solo este día.</span>
@@ -459,7 +538,9 @@ export function OnlineSettings({
           );
           return (
             <div key={shift} className="mt-4 border-t border-[var(--line)] pt-4">
-              <h4 className="text-sm font-medium">{shift === "day" ? "Horas de día" : "Horas de noche"}</h4>
+              <h4 className="text-sm font-medium">
+                {shift === "day" ? "Horario de siempre, día" : "Horario de siempre, noche"}
+              </h4>
               <div className="mt-2 flex flex-wrap items-end gap-3">
                 <label className="grid gap-1 text-sm">
                   Abre

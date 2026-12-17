@@ -3,6 +3,7 @@ import { cleanPassword, hashPassword, verifyPassword } from "@/lib/password";
 import { phoneKey } from "@/lib/phone";
 import { pickBestCombination, suggestCombinations } from "@/lib/suggestions";
 import {
+  calendarDate,
   DEFAULT_TABLE_PRESETS,
   normalizeTableRow,
   withPresetDimensions,
@@ -60,6 +61,7 @@ type TableRow = {
   size_preset?: string;
   height_preset?: string;
   orientation?: string;
+  service_date?: string | Date | null;
 };
 
 type CombinationRow = {
@@ -416,9 +418,16 @@ export async function getFloorState(
     membersByCombination.set(member.combination_id, list);
   }
 
-  const dailyByTable = new Map<string, DailyLayoutRow>();
   const layoutDate = date?.slice(0, 10) ?? "";
-  if (/^\d{4}-\d{2}-\d{2}$/.test(layoutDate) && tables.length > 0) {
+  const validLayoutDate = /^\d{4}-\d{2}-\d{2}$/.test(layoutDate);
+  tables = tables.filter((row) => {
+    const only = calendarDate(row.service_date);
+    if (!only) return true;
+    return validLayoutDate && only === layoutDate;
+  });
+
+  const dailyByTable = new Map<string, DailyLayoutRow>();
+  if (validLayoutDate && tables.length > 0) {
     const placeholders = tables.map((_, index) => `$${index + 2}`).join(", ");
     const layouts = await sql<DailyLayoutRow>(
       `select table_id, x, y, group_id::text as group_id, orientation
@@ -745,7 +754,7 @@ export async function updateReservation(
   if (currentRows.length === 0) return null;
   const current = currentRows[0];
 
-  const nextDate = patch.reservation_date ?? mapDate(current.reservation_date);
+  const nextDate = (patch.reservation_date ?? mapDate(current.reservation_date)).slice(0, 10);
   const nextTime = normalizeTime(
     patch.reservation_time ?? mapTime(current.reservation_time),
   );
@@ -780,7 +789,8 @@ export async function updateReservation(
     patch.reservation_time != null &&
     normalizeTime(patch.reservation_time) !== normalizeTime(mapTime(current.reservation_time));
   const dateChanged =
-    patch.reservation_date != null && patch.reservation_date !== mapDate(current.reservation_date);
+    patch.reservation_date != null &&
+    patch.reservation_date.slice(0, 10) !== mapDate(current.reservation_date);
   if ((patch.table_ids != null || timeChanged || dateChanged) && nextTables.length > 0) {
     const gap = turnGapMessage({
       reservations: dayList,
@@ -918,6 +928,7 @@ export async function createTable(input: {
   shape?: TableShape;
   size_preset?: TableSizePreset;
   height_preset?: TableHeightPreset;
+  service_date?: string | null;
 }): Promise<DiningTable> {
   const existing = await sql<{ label: string }>(
     "select label from dining_tables where room_id = $1",
@@ -939,12 +950,13 @@ export async function createTable(input: {
     seats: input.seats ?? DEFAULT_TABLE_PRESETS.seats,
   });
 
+  const serviceDate = calendarDate(input.service_date);
   const rows = await sql<TableRow>(
     `insert into dining_tables (
        room_id, label, x, y, width, height, seats, min_seats,
-       shape, size_preset, height_preset, orientation
+       shape, size_preset, height_preset, orientation, service_date
      )
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
      returning *`,
     [
       input.room_id,
@@ -959,6 +971,7 @@ export async function createTable(input: {
       presets.size_preset,
       presets.height_preset,
       presets.orientation,
+      serviceDate,
     ],
   );
 
@@ -1000,11 +1013,16 @@ export async function updateTable(
        where r.venue_id = (select venue_id from rooms where id = $1)
          and t.label = $2
          and t.id <> $3
+         and (
+           $4::date is null
+           or t.service_date is null
+           or t.service_date = $4::date
+         )
        limit 1`,
-      [row.room_id, nextLabel, id],
+      [row.room_id, nextLabel, id, row.service_date ?? null],
     );
     if (duplicates.length > 0) {
-      throw new Error(`El número ${nextLabel} ya lo tiene otra mesa`);
+      throw new Error(`El nombre ${nextLabel} ya lo tiene otra mesa`);
     }
   }
   const next = withPresetDimensions({
@@ -1400,6 +1418,46 @@ export async function placeJoinedTablesForDate(input: {
       [layoutDate, table.id, table.x, table.y, orientation, input.groupId],
     );
   }
+}
+
+export async function placeTableForDate(input: {
+  date: string;
+  tableId: string;
+  x: number;
+  y: number;
+  orientation: "horizontal" | "vertical" | null;
+}): Promise<void> {
+  const layoutDate = input.date.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(layoutDate)) {
+    throw new Error("Fecha no válida");
+  }
+  if (!Number.isFinite(input.x) || !Number.isFinite(input.y)) {
+    throw new Error("La posición no es válida");
+  }
+  const peers = await sql<{ table_id: string }>(
+    `select peer.table_id
+     from daily_table_layouts mine
+     join daily_table_layouts peer
+       on peer.layout_date = mine.layout_date
+      and peer.group_id = mine.group_id
+     where mine.layout_date = $1 and mine.table_id = $2`,
+    [layoutDate, input.tableId],
+  );
+  if (peers.length >= 2) {
+    throw new Error("Esa mesa está junta hoy. Muévela con las demás.");
+  }
+  const orientation =
+    input.orientation === "vertical" || input.orientation === "horizontal"
+      ? input.orientation
+      : null;
+  const groupId = crypto.randomUUID();
+  await sql(
+    `insert into daily_table_layouts (layout_date, table_id, x, y, group_id, orientation)
+     values ($1, $2, $3, $4, $5, $6)
+     on conflict (layout_date, table_id)
+     do update set x = excluded.x, y = excluded.y, orientation = excluded.orientation`,
+    [layoutDate, input.tableId, input.x, input.y, groupId, orientation],
+  );
 }
 
 export async function joinTablesAsCombination(

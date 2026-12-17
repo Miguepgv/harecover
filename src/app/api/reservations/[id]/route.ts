@@ -24,6 +24,15 @@ export async function PATCH(
   }
   const body = await request.json();
   if (
+    body.reservation_date != null &&
+    !/^\d{4}-\d{2}-\d{2}$/.test(String(body.reservation_date).slice(0, 10))
+  ) {
+    return privateJson({ error: "El día no es válido" }, { status: 400 });
+  }
+  if (body.reservation_date != null) {
+    body.reservation_date = String(body.reservation_date).slice(0, 10);
+  }
+  if (
     body.reservation_time != null &&
     !isQuarterHour(String(body.reservation_time))
   ) {

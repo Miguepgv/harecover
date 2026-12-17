@@ -35,6 +35,18 @@ export function dimensionsForPreset(
   return { width: base, height: base };
 }
 
+export function calendarDate(value: unknown): string | null {
+  if (value == null || value === "") return null;
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    const yyyy = value.getFullYear();
+    const mm = String(value.getMonth() + 1).padStart(2, "0");
+    const dd = String(value.getDate()).padStart(2, "0");
+    return `${yyyy}-${mm}-${dd}`;
+  }
+  const text = String(value).slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text : null;
+}
+
 export function inferSizePreset(width: number, height: number): TableSizePreset {
   const base = Math.min(width, height);
   if (base < 76) return "small";
@@ -56,6 +68,7 @@ export function normalizeTableRow(row: {
   size_preset?: string | null;
   height_preset?: string | null;
   orientation?: string | null;
+  service_date?: unknown;
 }): DiningTable {
   const rawShape = String(row.shape);
   const shape = (["square", "rect", "round"].includes(rawShape)
@@ -95,6 +108,7 @@ export function normalizeTableRow(row: {
     size_preset,
     height_preset,
     orientation,
+    service_date: calendarDate(row.service_date),
   };
 }
 
