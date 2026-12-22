@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { sql } from "@/lib/db";
 import type { MailSettings } from "@/lib/mail";
-import { renderMail, sendMail } from "@/lib/mail";
+import { mailConfigProblem, normalizeSmtpPassword, renderMail, sendMail } from "@/lib/mail";
 import {
   assignOnlineTables,
   canSeatPax,
@@ -145,6 +145,7 @@ export type CalendarShift = {
 export type CalendarDay = {
   date: string;
   label: string;
+  weekday: number;
   day: CalendarShift;
   night: CalendarShift;
 };
@@ -177,6 +178,7 @@ export async function loadCalendar(
     days.push({
       date,
       label: formatSpanishDate(date),
+      weekday,
       day: calendarShift(rows, date, weekday, "day"),
       night: calendarShift(rows, date, weekday, "night"),
     });
@@ -435,6 +437,117 @@ export async function applyShiftRules(
   }
 }
 
+function shiftISODate(iso: string, days: number): string {
+  const [year, month, day] = iso.split("-").map(Number);
+  const next = new Date(year, month - 1, day + days);
+  const yyyy = next.getFullYear();
+  const mm = String(next.getMonth() + 1).padStart(2, "0");
+  const dd = String(next.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function fallbackShift(weekday: number, shift: ServiceShift): OnlineShiftRule {
+  const opens = shift === "day" ? "13:00" : "20:00";
+  const closes = shift === "day" ? "16:30" : "23:00";
+  return {
+    weekday,
+    shift,
+    is_open: false,
+    opens_at: opens,
+    closes_at: closes,
+    slots: slotsInWindow(opens, closes, shift),
+  };
+}
+
+async function upsertWeeklyShift(venueId: string, rule: OnlineShiftRule) {
+  await sql(
+    `insert into online_shifts
+      (venue_id, weekday, shift, is_open, opens_at, closes_at, slots)
+     values ($1, $2, $3, $4, $5, $6, $7)
+     on conflict (venue_id, weekday, shift) where service_date is null
+     do update set
+       is_open = excluded.is_open,
+       opens_at = excluded.opens_at,
+       closes_at = excluded.closes_at,
+       slots = excluded.slots`,
+    [
+      venueId,
+      rule.weekday,
+      rule.shift,
+      rule.is_open,
+      rule.opens_at,
+      rule.closes_at,
+      rule.slots,
+    ],
+  );
+}
+
+async function insertDatedShiftIfMissing(
+  venueId: string,
+  date: string,
+  rule: OnlineShiftRule,
+) {
+  await sql(
+    `insert into online_shifts
+      (venue_id, service_date, shift, is_open, opens_at, closes_at, slots)
+     values ($1, $2, $3, $4, $5, $6, $7)
+     on conflict (venue_id, service_date, shift) where service_date is not null
+     do nothing`,
+    [
+      venueId,
+      date,
+      rule.shift,
+      rule.is_open,
+      rule.opens_at,
+      rule.closes_at,
+      rule.slots,
+    ],
+  );
+}
+
+/** Copia el horario de este día a todos los mismos días de la semana desde aquí en adelante. */
+export async function applyWeekdayFromDate(
+  venueId: string,
+  date: string,
+): Promise<void> {
+  const layoutDate = date.slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(layoutDate)) {
+    throw new Error("Elige un día");
+  }
+  const weekday = isoWeekday(layoutDate);
+  const weekly = await loadShiftRules(venueId);
+  const oldDay =
+    weekly.find((rule) => rule.weekday === weekday && rule.shift === "day") ??
+    fallbackShift(weekday, "day");
+  const oldNight =
+    weekly.find((rule) => rule.weekday === weekday && rule.shift === "night") ??
+    fallbackShift(weekday, "night");
+  const newDay = (await shiftForDate(venueId, layoutDate, "day")) ?? oldDay;
+  const newNight = (await shiftForDate(venueId, layoutDate, "night")) ?? oldNight;
+
+  const pastStart = shiftISODate(layoutDate, -730);
+  for (
+    let cursor = pastStart;
+    cursor < layoutDate;
+    cursor = shiftISODate(cursor, 1)
+  ) {
+    if (isoWeekday(cursor) !== weekday) continue;
+    await insertDatedShiftIfMissing(venueId, cursor, { ...oldDay, weekday });
+    await insertDatedShiftIfMissing(venueId, cursor, { ...oldNight, weekday });
+  }
+
+  await upsertWeeklyShift(venueId, { ...newDay, weekday, shift: "day" });
+  await upsertWeeklyShift(venueId, { ...newNight, weekday, shift: "night" });
+
+  await sql(
+    `delete from online_shifts
+     where venue_id = $1
+       and service_date >= $2::date
+       and extract(isodow from service_date)::int = $3`,
+    [venueId, layoutDate, weekday],
+  );
+}
+
 export async function setDayBlock(
   venueId: string,
   tableId: string,
@@ -558,15 +671,16 @@ export async function saveMail(
   input: OnlineMailPublic & { smtp_password?: string },
 ): Promise<OnlineMailPublic> {
   const current = await getMailRow(venueId);
-  const password = input.smtp_password?.trim()
-    ? input.smtp_password
-    : current.smtp_password;
+  const smtpHost = input.smtp_host.trim();
+  const incomingPassword = normalizeSmtpPassword(smtpHost, input.smtp_password ?? "");
+  const password = incomingPassword || current.smtp_password;
+  const fromEmail = input.from_email.trim();
   const row: MailRow = {
     from_name: input.from_name.trim(),
-    from_email: input.from_email.trim(),
-    smtp_host: input.smtp_host.trim(),
+    from_email: fromEmail,
+    smtp_host: smtpHost,
     smtp_port: Number(input.smtp_port) || 587,
-    smtp_user: input.smtp_user.trim(),
+    smtp_user: input.smtp_user.trim() || fromEmail,
     smtp_password: password,
     confirm_subject: input.confirm_subject.trim() || DEFAULT_CONFIRM_SUBJECT,
     confirm_body: input.confirm_body.trim() || DEFAULT_CONFIRM_BODY,
@@ -681,6 +795,12 @@ async function deliver(
   });
 }
 
+export type BookingMailResult = {
+  sent: boolean;
+  skipped: boolean;
+  reason?: string;
+};
+
 export async function sendBookingEmail(input: {
   venueId: string;
   venueName: string;
@@ -689,9 +809,9 @@ export async function sendBookingEmail(input: {
   date: string;
   time: string;
   pax: number;
-}): Promise<void> {
+}): Promise<BookingMailResult> {
   const email = input.to?.trim() ?? "";
-  if (!email) return;
+  if (!email) return { sent: false, skipped: true };
   const mail = await getMailRow(input.venueId);
   const values = mailValues({
     venueName: input.venueName,
@@ -709,7 +829,30 @@ export async function sendBookingEmail(input: {
     body: guestCopy(fillTemplate(mail.confirm_body || DEFAULT_CONFIRM_BODY, values)),
     values,
   });
-  if (!sent.sent) console.error("Correo de reserva no enviado", sent.reason);
+  if (!sent.sent) {
+    console.error("Correo de reserva no enviado", sent.reason);
+    return { sent: false, skipped: false, reason: sent.reason };
+  }
+  return { sent: true, skipped: false };
+}
+
+export async function sendTestMail(venueId: string, venueName: string) {
+  const mail = await getMailRow(venueId);
+  const problem = mailConfigProblem(mail);
+  if (problem) return { sent: false as const, reason: problem, to: mail.from_email.trim() };
+  const to = mail.from_email.trim();
+  const rendered = renderMail({
+    body: `Este es un correo de prueba de ${venueName}.\n\nSi lo recibes, el envío de reservas ya funciona.`,
+    privacy: mail.privacy_text || DEFAULT_PRIVACY,
+  });
+  const result = await sendMail(mail, {
+    to,
+    subject: `Prueba de correo de ${venueName}`,
+    text: rendered.text,
+    html: rendered.html,
+  });
+  if (!result.sent) return { sent: false as const, reason: result.reason, to };
+  return { sent: true as const, to };
 }
 
 export async function getOnlineCutoffs(venueId: string) {
@@ -861,7 +1004,7 @@ export async function createOnlineReservation(
     source: "online",
     confirm_token: token,
   });
-  await sendBookingEmail({
+  const mail = await sendBookingEmail({
     venueId: venue.id,
     venueName: venue.name,
     to: email,
@@ -870,7 +1013,15 @@ export async function createOnlineReservation(
     time,
     pax: reservation.pax,
   });
-  return { ok: true as const };
+  const dayMail =
+    date === madridToday()
+      ? await sendSameDayConfirmEmail(reservation.id, _origin)
+      : { sent: false, skipped: true };
+  return {
+    ok: true as const,
+    mailSent: mail.sent,
+    confirmMailSent: dayMail.sent,
+  };
 }
 
 export async function confirmReservationToken(token: string): Promise<{
@@ -977,6 +1128,80 @@ export async function sendDayReminders(origin: string, venueId?: string) {
   return { sent, failed, pending: rows.length };
 }
 
+export async function sendSameDayConfirmEmail(
+  reservationId: string,
+  origin: string,
+): Promise<BookingMailResult> {
+  const rows = await sql<{
+    id: string;
+    venue_id: string;
+    guest_name: string;
+    email: string | null;
+    reservation_date: string | Date;
+    reservation_time: string;
+    pax: number;
+    confirm_token: string | null;
+    guest_confirmed_at: string | Date | null;
+    day_email_sent_at: string | Date | null;
+    status: string;
+  }>(
+    `select id, venue_id, guest_name, email, reservation_date, reservation_time::text as reservation_time,
+            pax, confirm_token, guest_confirmed_at, day_email_sent_at, status
+     from reservations
+     where id = $1`,
+    [reservationId],
+  );
+  const row = rows[0];
+  const email = row?.email?.trim() ?? "";
+  const date = row ? mapDate(row.reservation_date) : null;
+  if (
+    !row ||
+    !email ||
+    date !== madridToday() ||
+    row.status !== "confirmed" ||
+    row.guest_confirmed_at ||
+    row.day_email_sent_at
+  ) {
+    return { sent: false, skipped: true };
+  }
+  let token = row.confirm_token;
+  if (!token) {
+    token = randomBytes(24).toString("base64url");
+    await sql("update reservations set confirm_token = $2 where id = $1", [
+      row.id,
+      token,
+    ]);
+  }
+  const venue = await getVenue(row.venue_id);
+  if (!venue) return { sent: false, skipped: true };
+  const mail = await getMailRow(row.venue_id);
+  const confirmUrl = `${origin}/reservar/confirmar/${token}`;
+  const values = mailValues({
+    venueName: venue.name,
+    guestName: row.guest_name,
+    date,
+    time: row.reservation_time,
+    pax: row.pax,
+    tables: "",
+    confirmUrl,
+  });
+  const result = await deliver(mail, {
+    to: email,
+    subject: guestCopy(fillTemplate(mail.day_subject || DEFAULT_DAY_SUBJECT, values)),
+    body: guestCopy(fillTemplate(mail.day_body || DEFAULT_DAY_BODY, values)),
+    button: { href: confirmUrl, label: "Confirmo la reserva" },
+    values,
+  });
+  if (!result.sent) {
+    console.error("Correo de confirmación del día no enviado", result.reason);
+    return { sent: false, skipped: false, reason: result.reason };
+  }
+  await sql("update reservations set day_email_sent_at = now() where id = $1", [
+    row.id,
+  ]);
+  return { sent: true, skipped: false };
+}
+
 export async function sendReviewEmails(
   venueId: string,
   date: string,
@@ -1039,4 +1264,67 @@ export async function sendReviewEmails(
     sent += 1;
   }
   return { sent, failed, pending: due.length, reason: reason || undefined };
+}
+
+export async function sendReviewEmailForReservation(
+  venueId: string,
+  reservationId: string,
+): Promise<BookingMailResult> {
+  const mail = await getMailRow(venueId);
+  if (!mail.review_url.trim()) {
+    return {
+      sent: false,
+      skipped: false,
+      reason: "Falta el enlace de Google en la configuración del correo.",
+    };
+  }
+  const venue = await getVenue(venueId);
+  if (!venue) return { sent: false, skipped: true };
+  const rows = await sql<{
+    id: string;
+    guest_name: string;
+    email: string | null;
+    reservation_date: string | Date;
+    reservation_time: string;
+    pax: number;
+    status: string;
+    review_email_sent_at: string | Date | null;
+  }>(
+    `select id, guest_name, email, reservation_date, reservation_time::text as reservation_time,
+            pax, status, review_email_sent_at
+     from reservations
+     where id = $1 and venue_id = $2`,
+    [reservationId, venueId],
+  );
+  const row = rows[0];
+  const email = row?.email?.trim() ?? "";
+  const date = row ? mapDate(row.reservation_date) : null;
+  if (!row || !email || !date || row.status !== "completed" || row.review_email_sent_at) {
+    return { sent: false, skipped: true };
+  }
+  const values = mailValues({
+    venueName: venue.name,
+    guestName: row.guest_name,
+    date,
+    time: row.reservation_time,
+    pax: row.pax,
+    tables: "",
+    confirmUrl: "",
+    reviewUrl: mail.review_url.trim(),
+  });
+  const result = await deliver(mail, {
+    to: email,
+    subject: guestCopy(fillTemplate(mail.review_subject || DEFAULT_REVIEW_SUBJECT, values)),
+    body: guestCopy(fillTemplate(mail.review_body || DEFAULT_REVIEW_BODY, values)),
+    button: { href: mail.review_url.trim(), label: "Valorar en Google" },
+    values,
+  });
+  if (!result.sent) {
+    console.error("Correo de valoración no enviado", result.reason);
+    return { sent: false, skipped: false, reason: result.reason };
+  }
+  await sql("update reservations set review_email_sent_at = now() where id = $1", [
+    row.id,
+  ]);
+  return { sent: true, skipped: false };
 }

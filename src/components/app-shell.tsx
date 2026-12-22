@@ -1,8 +1,18 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CalendarDays, LayoutGrid, List, Settings, Settings2, X } from "lucide-react";
+import {
+  CalendarDays,
+  LayoutGrid,
+  List,
+  Plus,
+  Settings,
+  Settings2,
+  Users,
+  X,
+} from "lucide-react";
 import { BarGate } from "@/components/bar-gate";
+import { ConfigDayPicker } from "@/components/config-day-picker";
 import { FloorPlan } from "@/components/floor-plan";
 import { OnlineSettings } from "@/components/online-settings";
 import { ReservationForm } from "@/components/reservation-form";
@@ -19,7 +29,12 @@ import {
 } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useRestaurantData } from "@/hooks/use-restaurant-data";
-import { currentServiceShift, shiftForTime, type ServiceShift } from "@/lib/time";
+import {
+  currentServiceShift,
+  shiftForTime,
+  todayISODate,
+  type ServiceShift,
+} from "@/lib/time";
 import type { DiningTable, Reservation, ReservationStatus } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
@@ -55,21 +70,17 @@ export function AppShell() {
   );
 
   const [editing, setEditing] = useState<Reservation | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [mailNotice, setMailNotice] = useState<string | null>(null);
   const [combosOpen, setCombosOpen] = useState(false);
   const [comboTables, setComboTables] = useState<string[]>([]);
   const [mainTab, setMainTab] = useState("plano");
-  const [chosenTableIds, setChosenTableIds] = useState<string[]>([]);
-  const [draftTime, setDraftTime] = useState("20:00");
+  const [configTab, setConfigTab] = useState("plano");
   const reminded = useRef(false);
 
-  function toggleChosenTable(id: string) {
-    setChosenTableIds((prev) =>
-      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
-    );
-  }
   useEffect(() => {
-    setChosenTableIds([]);
     setEditing(null);
+    setCreating(false);
   }, [venueId]);
 
   useEffect(() => {
@@ -226,6 +237,17 @@ export function AppShell() {
             </div>
             <Button
               type="button"
+              onClick={() => {
+                setMailNotice(null);
+                setCreating(true);
+              }}
+              className="gap-1.5"
+            >
+              <Plus className="size-4" />
+              Nueva reserva
+            </Button>
+            <Button
+              type="button"
               variant="outline"
               onClick={() => {
                 setCombosOpen(true);
@@ -240,6 +262,15 @@ export function AppShell() {
           </div>
         </div>
       </header>
+
+      {mailNotice && (
+        <p
+          className="mx-auto w-full max-w-7xl px-4 pt-3 text-sm text-destructive sm:px-6"
+          role="alert"
+        >
+          {mailNotice}
+        </p>
+      )}
 
       <main className="mx-auto grid w-full min-w-0 max-w-7xl gap-4 px-4 py-4 sm:px-6 lg:grid-cols-[minmax(0,1fr)_300px]">
         <section className="order-1 min-h-[70dvh] w-full min-w-0 max-w-full overflow-hidden rounded-3xl border border-[var(--line)] bg-white/75 p-3 shadow-sm backdrop-blur sm:p-4 lg:order-none lg:col-start-1 lg:row-start-1 lg:row-span-2">
@@ -256,7 +287,7 @@ export function AppShell() {
             </div>
           ) : floor ? (
             <Tabs value={mainTab} onValueChange={setMainTab} className="flex h-full min-h-0 w-full min-w-0 flex-col">
-              <TabsList className="mb-3 grid w-full grid-cols-3 sm:w-auto sm:inline-grid">
+              <TabsList className="mb-3 grid w-full grid-cols-2 sm:grid-cols-4 sm:w-auto sm:inline-grid">
                 <TabsTrigger value="plano" className="gap-1.5">
                   <LayoutGrid className="size-4" />
                   Plano
@@ -264,6 +295,10 @@ export function AppShell() {
                 <TabsTrigger value="listado" className="gap-1.5">
                   <List className="size-4" />
                   Listado
+                </TabsTrigger>
+                <TabsTrigger value="espera" className="gap-1.5">
+                  <Users className="size-4" />
+                  Lista de espera
                 </TabsTrigger>
                 <TabsTrigger value="config" className="gap-1.5">
                   <Settings className="size-4" />
@@ -281,36 +316,69 @@ export function AppShell() {
                   onRefresh={refresh}
                   venueId={venueId ?? floor.venue.id}
                   comboPick={comboPick}
-                  highlightTableIds={chosenTableIds}
-                  onToggleReservationTable={toggleChosenTable}
                   onModifyReservation={setEditing}
                   shift={shift}
                   blockedTableIds={floor.blocked_table_ids}
                   foreverBlockedIds={floor.forever_blocked_ids}
-                  bookingTime={draftTime}
                 />
               </TabsContent>
               <TabsContent value="config" className="mt-0 min-h-0 w-full min-w-0 flex-1 overflow-auto data-[state=inactive]:hidden">
-                <div className="min-h-[68dvh]">
-                  <FloorPlan
-                    rooms={floor.rooms}
-                    tables={originalTables}
-                    fixtures={floor.fixtures}
-                    reservations={reservations}
-                    variant="config"
-                    onRefresh={refresh}
-                    venueId={venueId ?? floor.venue.id}
-                    comboPick={comboPick}
+                <div className="grid gap-4">
+                  <ConfigDayPicker
+                    today={todayISODate()}
+                    date={date}
+                    onDateChange={setDate}
                   />
+                  <Tabs value={configTab} onValueChange={setConfigTab} className="flex min-h-0 w-full flex-col">
+                    <TabsList className="mb-3 grid w-full grid-cols-2 sm:grid-cols-4">
+                      <TabsTrigger value="plano">Plano</TabsTrigger>
+                      <TabsTrigger value="dias">Días y turnos</TabsTrigger>
+                      <TabsTrigger value="corte">Hora máxima de reserva</TabsTrigger>
+                      <TabsTrigger value="online">Reservas online</TabsTrigger>
+                    </TabsList>
+                    <TabsContent value="plano" className="mt-0 min-h-[68dvh] data-[state=inactive]:hidden">
+                      <FloorPlan
+                        rooms={floor.rooms}
+                        tables={originalTables}
+                        fixtures={floor.fixtures}
+                        reservations={reservations}
+                        variant="config"
+                        onRefresh={refresh}
+                        venueId={venueId ?? floor.venue.id}
+                        comboPick={comboPick}
+                      />
+                    </TabsContent>
+                    <TabsContent value="dias" className="mt-0 data-[state=inactive]:hidden">
+                      <OnlineSettings
+                        tables={originalTables}
+                        foreverBlockedIds={floor.forever_blocked_ids}
+                        onChanged={refresh}
+                        section="days"
+                        date={date}
+                      />
+                    </TabsContent>
+                    <TabsContent value="corte" className="mt-0 data-[state=inactive]:hidden">
+                      <OnlineSettings
+                        tables={originalTables}
+                        foreverBlockedIds={floor.forever_blocked_ids}
+                        onChanged={refresh}
+                        section="cutoff"
+                        date={date}
+                      />
+                    </TabsContent>
+                    <TabsContent value="online" className="mt-0 data-[state=inactive]:hidden">
+                      <OnlineSettings
+                        tables={originalTables}
+                        foreverBlockedIds={floor.forever_blocked_ids}
+                        onChanged={refresh}
+                        section="online"
+                        date={date}
+                      />
+                    </TabsContent>
+                  </Tabs>
                 </div>
-                <OnlineSettings
-                  tables={originalTables}
-                  foreverBlockedIds={floor.forever_blocked_ids}
-                  onChanged={refresh}
-                />
               </TabsContent>
               <TabsContent value="listado" className="mt-0 min-h-0 flex-1 space-y-3 data-[state=inactive]:hidden">
-                <Waitlist date={date} />
                 <ReservationList
                   reservations={reservations}
                   date={date}
@@ -318,6 +386,9 @@ export function AppShell() {
                   onEdit={setEditing}
                   shift={shift}
                 />
+              </TabsContent>
+              <TabsContent value="espera" className="mt-0 min-h-0 flex-1 data-[state=inactive]:hidden">
+                <Waitlist date={date} />
               </TabsContent>
             </Tabs>
           ) : null}
@@ -362,26 +433,34 @@ export function AppShell() {
             </p>
           </div>
 
-          {floor && (
+      </main>
+
+      <Dialog open={creating} onOpenChange={setCreating}>
+        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Nueva reserva</DialogTitle>
+          </DialogHeader>
+          {floor && creating && (
             <ReservationForm
               date={date}
               tables={floor.tables}
               combinations={floor.combinations}
               venueId={venueId ?? floor.venue.id}
-              onCreated={refresh}
-              selectedTableIds={chosenTableIds}
-              onSelectedTableIdsChange={setChosenTableIds}
+              onCreated={async (info) => {
+                setMailNotice(info?.mailWarning ?? null);
+                await refresh();
+              }}
+              onClose={() => setCreating(false)}
               reservations={reservations}
               serviceShift={shift}
               onTimeChange={(value) => {
-                setDraftTime(value);
                 setShift(shiftForTime(value));
               }}
-              splitCards
               blockedTableIds={floor.blocked_table_ids}
             />
           )}
-      </main>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={!!editing} onOpenChange={(open) => !open && setEditing(null)}>
         <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
@@ -394,7 +473,9 @@ export function AppShell() {
               tables={floor.tables}
               combinations={floor.combinations}
               venueId={venueId ?? floor.venue.id}
-              onCreated={refresh}
+              onCreated={async () => {
+                await refresh();
+              }}
               initial={editing}
               onClose={() => setEditing(null)}
               reservations={reservations}

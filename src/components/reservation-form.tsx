@@ -147,7 +147,7 @@ export function ReservationForm({
   tables: DiningTable[];
   combinations?: TableCombination[];
   venueId?: string;
-  onCreated: () => Promise<void>;
+  onCreated: (info?: { mailWarning?: string }) => Promise<void>;
   initial?: Reservation | null;
   onClose?: () => void;
   onTablesChange?: (tableIds: string[]) => void;
@@ -341,12 +341,19 @@ export function ReservationForm({
           body: JSON.stringify(payload),
         },
       );
+      const data = (await res.json()) as {
+        error?: string;
+        mail?: { sent?: boolean; skipped?: boolean; reason?: string };
+      };
       if (!res.ok) {
-        const data = (await res.json()) as { error?: string };
         throw new Error(data.error || "No se pudo guardar");
       }
-      await onCreated();
-        if (!initial) {
+      const mailWarning =
+        !initial && email.trim() && data.mail && !data.mail.skipped && !data.mail.sent
+          ? `Reserva guardada, pero el correo no se envió. ${data.mail.reason ?? "Revisa el correo en Configuración → Reservas online."}`
+          : undefined;
+      await onCreated(mailWarning ? { mailWarning } : undefined);
+      if (!initial) {
         setGuestName("");
         setPhone("");
         setEmail("");

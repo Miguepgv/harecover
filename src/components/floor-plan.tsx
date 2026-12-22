@@ -7,6 +7,7 @@ import {
   Lock,
   Minus,
   Move,
+  NotebookText,
   Plus,
   RotateCw,
   Square,
@@ -16,6 +17,12 @@ import {
 } from "lucide-react";
 import { ReservationActions } from "@/components/reservation-actions";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import {
@@ -107,6 +114,33 @@ function formatDay(iso?: string) {
   return `${Number(day)}/${Number(month)}`;
 }
 
+function rotateSoloPlacement(
+  table: DiningTable,
+  room: { width: number; height: number },
+) {
+  const orientation =
+    table.shape === "rect"
+      ? table.orientation === "vertical"
+        ? "horizontal"
+        : "vertical"
+      : table.orientation;
+  const dims = dimensionsForPreset(table.size_preset, table.shape, orientation);
+  const centerX = table.x + table.width / 2;
+  const centerY = table.y + table.height / 2;
+  let x = centerX - dims.width / 2;
+  let y = centerY - dims.height / 2;
+  x = Math.max(0, Math.min(room.width - dims.width, x));
+  y = Math.max(0, Math.min(room.height - dims.height, y));
+  return {
+    id: table.id,
+    x: Math.round(x * 10) / 10,
+    y: Math.round(y * 10) / 10,
+    width: dims.width,
+    height: dims.height,
+    orientation: table.shape === "rect" ? orientation : null,
+  };
+}
+
 function rotateJoinedPlacement(
   members: DiningTable[],
   room: { width: number; height: number },
@@ -166,7 +200,6 @@ export function FloorPlan({
   venueId,
   comboPick,
   highlightTableIds,
-  onToggleReservationTable,
   onModifyReservation,
   shift,
   blockedTableIds = [],
@@ -186,7 +219,6 @@ export function FloorPlan({
     onToggle: (tableId: string) => void;
   };
   highlightTableIds?: string[];
-  onToggleReservationTable?: (tableId: string) => void;
   onModifyReservation?: (reservation: Reservation) => void;
   shift?: ServiceShift;
   blockedTableIds?: string[];
@@ -222,8 +254,10 @@ export function FloorPlan({
     });
   }
   const [moveError, setMoveError] = useState<string | null>(null);
+  const [notesOpen, setNotesOpen] = useState(false);
   const [selectedFixtureId, setSelectedFixtureId] = useState<string | null>(null);
   const [tableError, setTableError] = useState<string | null>(null);
+  const [reviewNotice, setReviewNotice] = useState<string | null>(null);
   const [numberQuery, setNumberQuery] = useState("");
   const [dayName, setDayName] = useState("");
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -460,6 +494,17 @@ export function FloorPlan({
     });
   }, [reservations, shift, variant, activeHour]);
 
+  const dayNotes = useMemo(() => {
+    if (variant !== "day") return [];
+    return reservations
+      .filter((reservation) => Boolean(reservation.notes?.trim()))
+      .filter(
+        (reservation) =>
+          reservation.status !== "cancelled" && reservation.status !== "no_show",
+      )
+      .sort((a, b) => a.reservation_time.localeCompare(b.reservation_time));
+  }, [reservations, variant]);
+
   async function persistPosition(tableId: string, x: number, y: number) {
     const res = await fetch(`/api/tables/${tableId}`, {
       method: "PATCH",
@@ -546,6 +591,7 @@ export function FloorPlan({
 
         const onMove = (e: PointerEvent) => {
           if (e.pointerId !== pointerId) return;
+          e.preventDefault();
           const distance = Math.hypot(e.clientX - startX, e.clientY - startY);
           if (!moved && distance < 5) return;
           if (!moved) {
@@ -598,14 +644,13 @@ export function FloorPlan({
           else if (placed[0]) void saveSoloPlace(placed[0]);
         };
 
-        window.addEventListener("pointermove", onMove);
+        window.addEventListener("pointermove", onMove, { passive: false });
         window.addEventListener("pointerup", finish);
         window.addEventListener("pointercancel", finish);
         return;
       }
       if (moving) return;
       if (tableStatus.map.get(table.id)) return;
-      if (!multiSelect && onToggleReservationTable) return;
       chooseTable(table.id);
       return;
     }
@@ -633,6 +678,7 @@ export function FloorPlan({
 
     const onMove = (e: PointerEvent) => {
       if (e.pointerId !== pointerId) return;
+      e.preventDefault();
       const distance = Math.hypot(
         e.clientX - start.startX,
         e.clientY - start.startY,
@@ -718,7 +764,7 @@ export function FloorPlan({
       })();
     };
 
-    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointermove", onMove, { passive: false });
     window.addEventListener("pointerup", finish);
     window.addEventListener("pointercancel", finish);
   }
@@ -866,6 +912,7 @@ export function FloorPlan({
 
     const onMove = (e: PointerEvent) => {
       if (e.pointerId !== pointerId) return;
+      e.preventDefault();
       const scale = (canvasRef.current?.clientWidth ?? roomWidth) / roomWidth;
       latestX = Math.max(
         0,
@@ -927,7 +974,7 @@ export function FloorPlan({
       })();
     };
 
-    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointermove", onMove, { passive: false });
     window.addEventListener("pointerup", finish);
     window.addEventListener("pointercancel", finish);
   }
@@ -1153,6 +1200,38 @@ export function FloorPlan({
     await saveDailyPlaces(seed.daily_group_id, placed);
   }
 
+  async function rotateSelectedTables() {
+    if (!room || !date) return;
+    if (selectedJoinSize >= 2) {
+      await rotateSelectedGroup();
+      return;
+    }
+    const targets = roomTables.filter((table) => selectedIds.includes(table.id));
+    if (targets.length === 0) return;
+    const roomBox = { width: Number(room.width), height: Number(room.height) };
+    for (const table of targets) {
+      const next = rotateSoloPlacement(table, roomBox);
+      setLocalTables((prev) =>
+        prev.map((item) =>
+          item.id === table.id
+            ? {
+                ...item,
+                daily_x: next.x,
+                daily_y: next.y,
+                daily_orientation: next.orientation,
+              }
+            : item,
+        ),
+      );
+      await saveSoloPlace({
+        id: next.id,
+        x: next.x,
+        y: next.y,
+        orientation: next.orientation,
+      });
+    }
+  }
+
   async function joinSelectedForDay() {
     if (!date || selectedIds.length < 2) return;
     setBusy(true);
@@ -1333,12 +1412,26 @@ export function FloorPlan({
     localFixtures.find((fixture) => fixture.id === selectedFixtureId) ?? null;
   async function setReservationStatus(id: string, status: ReservationStatus) {
     setActionBusy(true);
+    setReviewNotice(null);
     try {
-      await fetch(`/api/reservations/${id}`, {
+      const res = await fetch(`/api/reservations/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status }),
       });
+      const body = (await res.json()) as {
+        reviewMail?: { sent?: boolean; skipped?: boolean; reason?: string };
+      };
+      if (
+        status === "completed" &&
+        body.reviewMail &&
+        !body.reviewMail.skipped &&
+        !body.reviewMail.sent
+      ) {
+        setReviewNotice(
+          `Marcada como se ha ido, pero el correo de valoración no se envió. ${body.reviewMail.reason ?? ""}`.trim(),
+        );
+      }
       const freesTable =
         status === "cancelled" || status === "no_show" || status === "completed";
       if (freesTable && actionTableId) {
@@ -1524,6 +1617,15 @@ export function FloorPlan({
                 <Plus className="size-4" />
                 Nueva mesa
               </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setNotesOpen(true)}
+              >
+                <NotebookText className="size-4" />
+                Notas del día
+              </Button>
               {selectedDayTable && (
                 <div className="flex items-center gap-2">
                   <Input
@@ -1601,15 +1703,15 @@ export function FloorPlan({
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() => void rotateSelectedGroup()}
-                disabled={busy || !layoutMode || selectedJoinSize < 2}
+                onClick={() => void rotateSelectedTables()}
+                disabled={busy || !layoutMode || selectedIds.length === 0}
               >
                 <RotateCw className="size-4" />
                 Girar
               </Button>
               <p className="max-w-xs text-sm text-muted-foreground">
                 {layoutMode
-                  ? `Mover mesas del ${formatDay(date)}, ${shift === "night" ? "noche" : "mediodía"}. Arrastra cualquiera. Las que están juntas se mueven a la vez. El otro turno no cambia.`
+                  ? `Mover mesas del ${formatDay(date)}, ${shift === "night" ? "noche" : "mediodía"}. Arrastra cualquiera. Pulsa una mesa y Girar para darle la vuelta. Las que están juntas se mueven y giran a la vez. El otro turno no cambia.`
                   : blockMode
                     ? `Bloquear mesas del ${formatDay(date)}. Pulsa una mesa para cerrarla o abrirla solo ese día.`
                     : `Plano del ${formatDay(date)}, ${shift === "night" ? "noche" : "mediodía"}. Nueva mesa y los movimientos solo valen para este turno.`}
@@ -1789,6 +1891,12 @@ export function FloorPlan({
         </div>
       )}
 
+      {reviewNotice && (
+        <p className="mb-2 text-sm text-destructive" role="alert">
+          {reviewNotice}
+        </p>
+      )}
+
       {comboPick && room && (
         <p className="mb-2 text-sm text-muted-foreground">
           Marca en el plano las mesas de esta combinación.
@@ -1833,7 +1941,10 @@ export function FloorPlan({
         <div className="flex min-h-0 w-full min-w-0 flex-1 items-stretch gap-2">
         <div
           ref={scrollerRef}
-          className="min-h-0 min-w-0 flex-1 overflow-auto overscroll-x-contain rounded-2xl border border-[var(--line)] bg-[var(--floor)] p-2 shadow-inner sm:p-3"
+          className={cn(
+            "min-h-0 min-w-0 flex-1 overflow-auto overscroll-x-contain rounded-2xl border border-[var(--line)] bg-[var(--floor)] p-2 shadow-inner sm:p-3",
+            (editMode || layoutMode) && "touch-none",
+          )}
         >
           <div
             ref={canvasRef}
@@ -1963,16 +2074,6 @@ export function FloorPlan({
                       setActionTableId(table.id);
                       return;
                     }
-                    if (!multiSelect && onToggleReservationTable) {
-                      const gap = gapOn(table.id);
-                      if (gap) {
-                        setTableError(gap);
-                        setActionTableId(booking ? table.id : null);
-                        return;
-                      }
-                      setTableError(null);
-                      onToggleReservationTable(table.id);
-                    }
                     setActionTableId(booking ? table.id : null);
                   }}
                   onDoubleClick={() => {
@@ -2007,9 +2108,15 @@ export function FloorPlan({
                       (!editMode && !layoutMode && reservation)) &&
                       "cursor-pointer",
                     ((editMode && !comboPick) || layoutMode) &&
-                      "cursor-grab active:cursor-grabbing",
+                      "cursor-grab touch-none active:cursor-grabbing",
                   )}
-                  style={{ left, top, width, height }}
+                  style={{
+                    left,
+                    top,
+                    width,
+                    height,
+                    touchAction: editMode || layoutMode ? "none" : undefined,
+                  }}
                 >
                   {chosenForReservation && takenInShift && (
                     <span className="pointer-events-none absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 bg-orange-950" />
@@ -2188,6 +2295,11 @@ export function FloorPlan({
                           {STATUS_LABEL[reservation.status]}
                         </span>
                       </p>
+                      {reservation.notes?.trim() ? (
+                        <p className="mb-2 whitespace-pre-wrap text-sm text-[var(--ink)]">
+                          {reservation.notes.trim()}
+                        </p>
+                      ) : null}
                       <ReservationActions
                         reservation={reservation}
                         busy={actionBusy}
@@ -2207,33 +2319,6 @@ export function FloorPlan({
                         >
                           Cambiar de mesa
                         </Button>
-                        {onToggleReservationTable && (
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="outline"
-                            disabled={
-                              !highlightTableIds?.includes(actionTableId) &&
-                              Boolean(gapOn(actionTableId))
-                            }
-                            onClick={() => {
-                              const gap = gapOn(actionTableId);
-                              if (gap) {
-                                setTableError(gap);
-                                return;
-                              }
-                              setTableError(null);
-                              onToggleReservationTable(actionTableId);
-                            }}
-                          >
-                            {highlightTableIds?.includes(actionTableId)
-                              ? "Quitar de la reserva"
-                              : "Segundo turno"}
-                          </Button>
-                        )}
-                        {!highlightTableIds?.includes(actionTableId) && gapOn(actionTableId) && (
-                          <p className="w-full text-sm text-destructive">{gapOn(actionTableId)}</p>
-                        )}
                         {!blockedTableIds.includes(actionTableId) && (
                           <Button
                             type="button"
@@ -2585,6 +2670,43 @@ export function FloorPlan({
           Sentada
         </span>
       </div>
+
+      <Dialog open={notesOpen} onOpenChange={setNotesOpen}>
+        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Notas del día</DialogTitle>
+          </DialogHeader>
+          {dayNotes.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              Hoy no hay anotaciones en las reservas.
+            </p>
+          ) : (
+            <ul className="grid gap-2">
+              {dayNotes.map((reservation) => {
+                const table =
+                  reservation.table_labels.length > 0
+                    ? `mesa ${reservation.table_labels.join("+")}`
+                    : "sin mesa";
+                const line = [
+                  reservation.guest_name,
+                  table,
+                  reservation.notes?.trim(),
+                ]
+                  .filter(Boolean)
+                  .join(", ");
+                return (
+                  <li
+                    key={reservation.id}
+                    className="rounded-xl border border-[var(--line)] px-3 py-2 text-sm text-[var(--ink)]"
+                  >
+                    {line}
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

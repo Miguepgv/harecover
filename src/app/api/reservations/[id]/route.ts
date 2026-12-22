@@ -6,6 +6,7 @@ import {
   tablesBelongToVenue,
   updateReservation,
 } from "@/lib/data";
+import { sendReviewEmailForReservation } from "@/lib/online-data";
 import { isQuarterHour } from "@/lib/time";
 import { TurnGapError } from "@/lib/turn-gap";
 
@@ -65,7 +66,11 @@ export async function PATCH(
     if (!reservation) {
       return privateJson({ error: "Reserva no encontrada" }, { status: 404 });
     }
-    return privateJson(reservation);
+    const reviewMail =
+      body.status === "completed"
+        ? await sendReviewEmailForReservation(identity.venueId, id)
+        : { sent: false, skipped: true };
+    return privateJson({ ...reservation, reviewMail });
   } catch (error) {
     if (error instanceof TurnGapError) {
       return privateJson({ error: error.message }, { status: 400 });

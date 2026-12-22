@@ -9,12 +9,37 @@ export type MailSettings = {
   smtp_password: string;
 };
 
+export type MailSendResult =
+  | { sent: true }
+  | { sent: false; reason: string };
+
 function escapeHtml(value: string) {
   return value
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
+}
+
+export function normalizeSmtpPassword(host: string, password: string) {
+  const trimmed = password.trim();
+  return /gmail\.com$/i.test(host.trim()) ? trimmed.replace(/\s+/g, "") : trimmed;
+}
+
+export function mailConfigProblem(settings: MailSettings): string | null {
+  if (!settings.from_email.trim()) {
+    return "Falta el correo de envío. Se configura en Configuración → Reservas online.";
+  }
+  if (!settings.smtp_host.trim()) {
+    return "Falta el servidor de correo. Se configura en Configuración → Reservas online.";
+  }
+  if (!settings.smtp_user.trim()) {
+    return "Falta el usuario del correo. Se configura en Configuración → Reservas online.";
+  }
+  if (!normalizeSmtpPassword(settings.smtp_host, settings.smtp_password)) {
+    return "Falta la contraseña del correo. Se configura en Configuración → Reservas online.";
+  }
+  return null;
 }
 
 export function renderMail(input: {
@@ -46,24 +71,23 @@ export function renderMail(input: {
 export async function sendMail(
   settings: MailSettings,
   message: { to: string; subject: string; text: string; html?: string },
-): Promise<{ sent: true } | { sent: false; reason: string }> {
-  if (!settings.from_email.trim() || !settings.smtp_host.trim()) {
-    return {
-      sent: false,
-      reason: "Falta el correo de envío o el servidor. Se configura en Reservas online.",
-    };
-  }
+): Promise<MailSendResult> {
+  const problem = mailConfigProblem(settings);
+  if (problem) return { sent: false, reason: problem };
   const from = settings.from_name.trim()
     ? `"${settings.from_name.trim().replaceAll('"', "")}" <${settings.from_email.trim()}>`
     : settings.from_email.trim();
+  const port = settings.smtp_port || 587;
   try {
     const transport = nodemailer.createTransport({
       host: settings.smtp_host.trim(),
-      port: settings.smtp_port || 587,
-      secure: settings.smtp_port === 465,
-      auth: settings.smtp_user.trim()
-        ? { user: settings.smtp_user.trim(), pass: settings.smtp_password }
-        : undefined,
+      port,
+      secure: port === 465,
+      requireTLS: port === 587,
+      auth: {
+        user: settings.smtp_user.trim(),
+        pass: normalizeSmtpPassword(settings.smtp_host, settings.smtp_password),
+      },
     });
     await transport.sendMail({
       from,

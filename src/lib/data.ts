@@ -25,7 +25,6 @@ import type {
   Venue,
 } from "@/lib/types";
 import { DEFAULT_VENUE_ID } from "@/lib/types";
-import { madridToday } from "@/lib/online";
 import { normalizeTime, type ServiceShift } from "@/lib/time";
 import { TurnGapError, turnGapMessage } from "@/lib/turn-gap";
 
@@ -708,7 +707,6 @@ export async function createReservation(
   });
   if (gap) throw new TurnGapError(gap);
 
-  const sameDay = input.reservation_date.slice(0, 10) === madridToday();
   const rows = await sql<{ id: string }>(
     `insert into reservations
       (reservation_date, reservation_time, guest_name, phone, email, pax, notes, booked_by, preferred_table_id, status, venue_id, source, confirm_token, guest_confirmed_at)
@@ -727,7 +725,7 @@ export async function createReservation(
       venueId,
       input.source === "online" ? "online" : "staff",
       input.confirm_token || null,
-      sameDay ? new Date() : null,
+      null,
     ],
   );
 

@@ -6,7 +6,8 @@ import {
   getVenue,
   tablesBelongToVenue,
 } from "@/lib/data";
-import { sendBookingEmail } from "@/lib/online-data";
+import { appOrigin, sendBookingEmail, sendSameDayConfirmEmail } from "@/lib/online-data";
+import { madridToday } from "@/lib/online";
 import { suggestCombinations } from "@/lib/suggestions";
 import { isQuarterHour, todayISODate } from "@/lib/time";
 import { TurnGapError } from "@/lib/turn-gap";
@@ -117,7 +118,7 @@ export async function POST(request: Request) {
       venue_id: identity.venueId,
     });
     const venue = await getVenue(identity.venueId);
-    await sendBookingEmail({
+    const mail = await sendBookingEmail({
       venueId: identity.venueId,
       venueName: venue?.name ?? "el local",
       to: reservation.email,
@@ -126,8 +127,12 @@ export async function POST(request: Request) {
       time: reservation.reservation_time,
       pax: reservation.pax,
     });
+    const confirmMail =
+      reservation.reservation_date === madridToday()
+        ? await sendSameDayConfirmEmail(reservation.id, appOrigin(request))
+        : { sent: false, skipped: true };
 
-    return privateJson(reservation, { status: 201 });
+    return privateJson({ ...reservation, mail, confirmMail }, { status: 201 });
   } catch (error) {
     if (error instanceof TurnGapError) {
       return privateJson({ error: error.message }, { status: 400 });

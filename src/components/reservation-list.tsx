@@ -150,11 +150,24 @@ export function ReservationList({
   async function setStatus(id: string, status: ReservationStatus) {
     setBusyId(id);
     try {
-      await fetch(`/api/reservations/${id}`, {
+      const res = await fetch(`/api/reservations/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status }),
       });
+      const body = (await res.json()) as {
+        reviewMail?: { sent?: boolean; skipped?: boolean; reason?: string };
+      };
+      if (
+        status === "completed" &&
+        body.reviewMail &&
+        !body.reviewMail.skipped &&
+        !body.reviewMail.sent
+      ) {
+        setReviewNote(
+          `Marcada como se ha ido, pero el correo de valoración no se envió. ${body.reviewMail.reason ?? ""}`.trim(),
+        );
+      }
       await onRefresh();
     } finally {
       setBusyId(null);

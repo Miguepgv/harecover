@@ -47,6 +47,7 @@ export default function PublicReservePage() {
     time: string;
     pax: number;
     sameDay: boolean;
+    mailSent: boolean;
   } | null>(null);
 
   useEffect(() => {
@@ -103,13 +104,14 @@ export default function PublicReservePage() {
           notes,
         }),
       });
-      const body = (await res.json()) as { error?: string };
+      const body = (await res.json()) as { error?: string; mailSent?: boolean };
       if (!res.ok) throw new Error(body.error || "No se pudo reservar");
       setDone({
         when: spanishDate(date),
         time,
         pax,
         sameDay: date === todayISODate(),
+        mailSent: body.mailSent === true,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : "No se pudo reservar");
@@ -135,9 +137,11 @@ export default function PublicReservePage() {
               {done.pax === 1 ? "comensal" : "comensales"}.
             </p>
             <p className="text-sm">
-              {done.sameDay
-                ? "Le enviamos un correo con la reserva confirmada."
-                : "El día de la reserva le enviaremos un correo para confirmarla."}
+              {done.mailSent
+                ? done.sameDay
+                  ? "Le enviamos un correo con la reserva confirmada."
+                  : "Le enviamos un correo con los datos de la reserva. El día de la reserva le escribiremos para confirmarla."
+                : "La reserva queda guardada. Si no le llega un correo, el local ya tiene sus datos."}
             </p>
           </div>
         ) : (
