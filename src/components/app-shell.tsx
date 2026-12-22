@@ -71,6 +71,7 @@ export function AppShell() {
 
   const [editing, setEditing] = useState<Reservation | null>(null);
   const [creating, setCreating] = useState(false);
+  const [creatingTableId, setCreatingTableId] = useState<string | null>(null);
   const [mailNotice, setMailNotice] = useState<string | null>(null);
   const [combosOpen, setCombosOpen] = useState(false);
   const [comboTables, setComboTables] = useState<string[]>([]);
@@ -81,6 +82,7 @@ export function AppShell() {
   useEffect(() => {
     setEditing(null);
     setCreating(false);
+    setCreatingTableId(null);
   }, [venueId]);
 
   useEffect(() => {
@@ -239,6 +241,7 @@ export function AppShell() {
               type="button"
               onClick={() => {
                 setMailNotice(null);
+                setCreatingTableId(null);
                 setCreating(true);
               }}
               className="gap-1.5"
@@ -317,26 +320,39 @@ export function AppShell() {
                   venueId={venueId ?? floor.venue.id}
                   comboPick={comboPick}
                   onModifyReservation={setEditing}
+                  onReserveTable={(tableId) => {
+                    setMailNotice(null);
+                    setCreatingTableId(tableId);
+                    setCreating(true);
+                  }}
                   shift={shift}
                   blockedTableIds={floor.blocked_table_ids}
                   foreverBlockedIds={floor.forever_blocked_ids}
                 />
               </TabsContent>
               <TabsContent value="config" className="mt-0 min-h-0 w-full min-w-0 flex-1 overflow-auto data-[state=inactive]:hidden">
-                <div className="grid gap-4">
+                <div className="grid min-w-0 max-w-full gap-4">
                   <ConfigDayPicker
                     today={todayISODate()}
                     date={date}
                     onDateChange={setDate}
                   />
-                  <Tabs value={configTab} onValueChange={setConfigTab} className="flex min-h-0 w-full flex-col">
-                    <TabsList className="mb-3 grid w-full grid-cols-2 sm:grid-cols-4">
-                      <TabsTrigger value="plano">Plano</TabsTrigger>
-                      <TabsTrigger value="dias">Días y turnos</TabsTrigger>
-                      <TabsTrigger value="corte">Hora máxima de reserva</TabsTrigger>
-                      <TabsTrigger value="online">Reservas online</TabsTrigger>
+                  <Tabs value={configTab} onValueChange={setConfigTab} className="flex min-h-0 w-full min-w-0 max-w-full flex-col">
+                    <TabsList className="mb-3 grid !h-auto min-h-8 w-full min-w-0 max-w-full grid-cols-2 gap-1 sm:grid-cols-4">
+                      <TabsTrigger value="plano" className="h-auto min-w-0 whitespace-normal px-2 py-1.5 leading-tight">
+                        Plano
+                      </TabsTrigger>
+                      <TabsTrigger value="dias" className="h-auto min-w-0 whitespace-normal px-2 py-1.5 leading-tight">
+                        Días y turnos
+                      </TabsTrigger>
+                      <TabsTrigger value="corte" className="h-auto min-w-0 whitespace-normal px-2 py-1.5 leading-tight">
+                        Hora máxima de reserva
+                      </TabsTrigger>
+                      <TabsTrigger value="online" className="h-auto min-w-0 whitespace-normal px-2 py-1.5 leading-tight">
+                        Reservas online
+                      </TabsTrigger>
                     </TabsList>
-                    <TabsContent value="plano" className="mt-0 min-h-[68dvh] data-[state=inactive]:hidden">
+                    <TabsContent value="plano" className="mt-0 min-h-[68dvh] min-w-0 max-w-full data-[state=inactive]:hidden">
                       <FloorPlan
                         rooms={floor.rooms}
                         tables={originalTables}
@@ -348,7 +364,7 @@ export function AppShell() {
                         comboPick={comboPick}
                       />
                     </TabsContent>
-                    <TabsContent value="dias" className="mt-0 data-[state=inactive]:hidden">
+                    <TabsContent value="dias" className="mt-0 min-w-0 max-w-full data-[state=inactive]:hidden">
                       <OnlineSettings
                         tables={originalTables}
                         foreverBlockedIds={floor.forever_blocked_ids}
@@ -357,7 +373,7 @@ export function AppShell() {
                         date={date}
                       />
                     </TabsContent>
-                    <TabsContent value="corte" className="mt-0 data-[state=inactive]:hidden">
+                    <TabsContent value="corte" className="mt-0 min-w-0 max-w-full data-[state=inactive]:hidden">
                       <OnlineSettings
                         tables={originalTables}
                         foreverBlockedIds={floor.forever_blocked_ids}
@@ -366,7 +382,7 @@ export function AppShell() {
                         date={date}
                       />
                     </TabsContent>
-                    <TabsContent value="online" className="mt-0 data-[state=inactive]:hidden">
+                    <TabsContent value="online" className="mt-0 min-w-0 max-w-full data-[state=inactive]:hidden">
                       <OnlineSettings
                         tables={originalTables}
                         foreverBlockedIds={floor.forever_blocked_ids}
@@ -435,7 +451,13 @@ export function AppShell() {
 
       </main>
 
-      <Dialog open={creating} onOpenChange={setCreating}>
+      <Dialog
+        open={creating}
+        onOpenChange={(open) => {
+          setCreating(open);
+          if (!open) setCreatingTableId(null);
+        }}
+      >
         <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>Nueva reserva</DialogTitle>
@@ -450,13 +472,17 @@ export function AppShell() {
                 setMailNotice(info?.mailWarning ?? null);
                 await refresh();
               }}
-              onClose={() => setCreating(false)}
+              onClose={() => {
+                setCreating(false);
+                setCreatingTableId(null);
+              }}
               reservations={reservations}
               serviceShift={shift}
               onTimeChange={(value) => {
                 setShift(shiftForTime(value));
               }}
               blockedTableIds={floor.blocked_table_ids}
+              defaultTableIds={creatingTableId ? [creatingTableId] : undefined}
             />
           )}
         </DialogContent>

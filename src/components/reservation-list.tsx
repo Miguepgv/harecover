@@ -68,6 +68,7 @@ export function ReservationList({
 }) {
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
+  const [confirmFilter, setConfirmFilter] = useState<"all" | "confirmed" | "unconfirmed">("all");
   const [hourFilter, setHourFilter] = useState("all");
   const [sortKey, setSortKey] = useState<SortKey>("time");
   const [sortDir, setSortDir] = useState<SortDir>("asc");
@@ -104,6 +105,14 @@ export function ReservationList({
       );
     } else if (statusFilter !== "all") {
       list = list.filter((r) => r.status === statusFilter);
+    }
+
+    if (confirmFilter === "confirmed") {
+      list = list.filter((r) => r.guest_confirmed);
+    } else if (confirmFilter === "unconfirmed") {
+      list = list.filter(
+        (r) => !r.guest_confirmed && r.status !== "cancelled" && r.status !== "no_show",
+      );
     }
 
     if (q) {
@@ -145,7 +154,7 @@ export function ReservationList({
     });
 
     return list;
-  }, [reservations, query, statusFilter, activeHour, sortKey, sortDir, shift]);
+  }, [reservations, query, statusFilter, confirmFilter, activeHour, sortKey, sortDir, shift]);
 
   async function setStatus(id: string, status: ReservationStatus) {
     setBusyId(id);
@@ -279,6 +288,28 @@ export function ReservationList({
             <SelectItem value="unconfirmed">No confirmadas</SelectItem>
           </SelectContent>
         </Select>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-sm text-muted-foreground">Confirmación</span>
+        {(
+          [
+            ["all", "Todas"],
+            ["confirmed", "Confirmadas"],
+            ["unconfirmed", "Sin confirmar"],
+          ] as const
+        ).map(([value, label]) => (
+          <Button
+            key={value}
+            type="button"
+            size="sm"
+            variant={confirmFilter === value ? "default" : "outline"}
+            aria-pressed={confirmFilter === value}
+            onClick={() => setConfirmFilter(value)}
+          >
+            {label}
+          </Button>
+        ))}
       </div>
 
       <div className="flex flex-wrap items-center gap-2">

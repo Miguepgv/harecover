@@ -43,7 +43,7 @@ export function ConfigDayPicker({
     WEEKDAYS.find((item) => item.weekday === isoWeekday(date))?.label ?? "";
 
   return (
-    <div className="rounded-3xl border border-[var(--line)] bg-white/80 p-4 shadow-sm">
+    <div className="min-w-0 max-w-full rounded-3xl border border-[var(--line)] bg-white/80 p-4 shadow-sm">
       <p className="text-sm text-muted-foreground">Hoy</p>
       <p className="font-[family-name:var(--font-display)] text-xl capitalize text-[var(--ink)]">
         {formatSpanishDate(today)}

@@ -201,6 +201,7 @@ export function FloorPlan({
   comboPick,
   highlightTableIds,
   onModifyReservation,
+  onReserveTable,
   shift,
   blockedTableIds = [],
   foreverBlockedIds = [],
@@ -220,6 +221,7 @@ export function FloorPlan({
   };
   highlightTableIds?: string[];
   onModifyReservation?: (reservation: Reservation) => void;
+  onReserveTable?: (tableId: string) => void;
   shift?: ServiceShift;
   blockedTableIds?: string[];
   foreverBlockedIds?: string[];
@@ -2074,7 +2076,7 @@ export function FloorPlan({
                       setActionTableId(table.id);
                       return;
                     }
-                    setActionTableId(booking ? table.id : null);
+                    setActionTableId(table.id);
                   }}
                   onDoubleClick={() => {
                     if (editMode && !comboPick) setEditingTableId(table.id);
@@ -2105,7 +2107,7 @@ export function FloorPlan({
                     (comboPick ||
                       moving ||
                       blocked ||
-                      (!editMode && !layoutMode && reservation)) &&
+                      (!editMode && !layoutMode && variant === "day")) &&
                       "cursor-pointer",
                     ((editMode && !comboPick) || layoutMode) &&
                       "cursor-grab touch-none active:cursor-grabbing",
@@ -2233,10 +2235,13 @@ export function FloorPlan({
                   </Button>
                 </div>
               </div>
-            ) : actionTableId && onModifyReservation ? (
+            ) : actionTableId ? (
                 <div className="space-y-3">
                   <div className="flex items-start justify-between gap-2">
-                    <p className="text-sm font-medium">Mesa</p>
+                    <p className="text-sm font-medium">
+                      Mesa{" "}
+                      {localTables.find((table) => table.id === actionTableId)?.label}
+                    </p>
                     <button
                       type="button"
                       className="text-xs text-muted-foreground underline"
@@ -2245,6 +2250,36 @@ export function FloorPlan({
                       Cerrar
                     </button>
                   </div>
+                  {!blockedTableIds.includes(actionTableId) &&
+                    !tableStatus.map.get(actionTableId) && (
+                      <div className="grid gap-2">
+                        <p className="text-sm text-muted-foreground">
+                          Esta mesa está libre.
+                        </p>
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={busy}
+                          onClick={() => void toggleDayBlock(actionTableId)}
+                        >
+                          Bloquear para hoy
+                        </Button>
+                        {onReserveTable && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => {
+                              const tableId = actionTableId;
+                              setActionTableId(null);
+                              onReserveTable(tableId);
+                            }}
+                          >
+                            Nueva reserva
+                          </Button>
+                        )}
+                      </div>
+                    )}
                   {blockedTableIds.includes(actionTableId) && (
                     <div className="rounded-xl bg-slate-100 px-2 py-2">
                       <p className="text-sm font-medium text-[var(--ink)]">
@@ -2268,7 +2303,7 @@ export function FloorPlan({
                       </Button>
                     </div>
                   )}
-                  {(tableStatus.map.get(actionTableId)
+                  {onModifyReservation && (tableStatus.map.get(actionTableId)
                     ? reservations.filter(
                         (reservation) =>
                           reservation.table_ids.includes(actionTableId) &&

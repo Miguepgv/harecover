@@ -142,6 +142,7 @@ export function ReservationForm({
   onTimeChange,
   splitCards = false,
   blockedTableIds = [],
+  defaultTableIds,
 }: {
   date: string;
   tables: DiningTable[];
@@ -159,6 +160,7 @@ export function ReservationForm({
   /** En el móvil separa los datos, las mesas y deja el resumen detrás. */
   splitCards?: boolean;
   blockedTableIds?: string[];
+  defaultTableIds?: string[];
 }) {
   const [guestName, setGuestName] = useState(initial?.guest_name ?? "");
   const [reservationDate, setReservationDate] = useState(
@@ -172,10 +174,10 @@ export function ReservationForm({
   const [notes, setNotes] = useState(initial?.notes ?? "");
   const [bookedBy, setBookedBy] = useState(initial?.booked_by ?? "");
   const [preferredTableId, setPreferredTableId] = useState(
-    initial?.preferred_table_id ?? "",
+    initial?.preferred_table_id ?? defaultTableIds?.[0] ?? "",
   );
   const [internalTableIds, setInternalTableIds] = useState<string[]>(
-    initial?.table_ids ?? [],
+    initial?.table_ids ?? defaultTableIds ?? [],
   );
   const tableIds = onSelectedTableIdsChange
     ? (selectedTableIds ?? [])
