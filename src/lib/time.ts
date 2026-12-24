@@ -5,6 +5,12 @@ export function todayISODate(now = new Date()): string {
   return `${yyyy}-${mm}-${dd}`;
 }
 
+/** Move a YYYY-MM-DD date by whole days in local time. */
+export function shiftISODate(value: string, days: number): string {
+  const [year, month, day] = value.split("-").map(Number);
+  return todayISODate(new Date(year, month - 1, day + days));
+}
+
 export function normalizeTime(value: string): string {
   const [h = "00", m = "00"] = value.split(":");
   return `${h.padStart(2, "0")}:${m.padStart(2, "0")}`;

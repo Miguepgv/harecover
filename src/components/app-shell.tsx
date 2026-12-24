@@ -3,6 +3,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   CalendarDays,
+  ChevronLeft,
+  ChevronRight,
   LayoutGrid,
   List,
   Plus,
@@ -32,6 +34,7 @@ import { useRestaurantData } from "@/hooks/use-restaurant-data";
 import {
   currentServiceShift,
   shiftForTime,
+  shiftISODate,
   todayISODate,
   type ServiceShift,
 } from "@/lib/time";
@@ -228,7 +231,16 @@ export function AppShell() {
                 Noche
               </button>
             </div>
-            <div className="flex items-center gap-2 rounded-full border border-[var(--line)] bg-white px-3 py-1.5">
+            <div className="flex items-center gap-1 rounded-full border border-[var(--line)] bg-white px-1.5 py-1">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Día anterior"
+                onClick={() => setDate(shiftISODate(date, -1))}
+              >
+                <ChevronLeft className="size-4" />
+              </Button>
               <CalendarDays className="size-4 text-[var(--brand)]" />
               <Input
                 type="date"
@@ -236,6 +248,15 @@ export function AppShell() {
                 onChange={(e) => setDate(e.target.value)}
                 className="h-8 border-0 bg-transparent px-0 shadow-none focus-visible:ring-0"
               />
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label="Día siguiente"
+                onClick={() => setDate(shiftISODate(date, 1))}
+              >
+                <ChevronRight className="size-4" />
+              </Button>
             </div>
             <Button
               type="button"
