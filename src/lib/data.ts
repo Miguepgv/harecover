@@ -25,7 +25,7 @@ import type {
   Venue,
 } from "@/lib/types";
 import { DEFAULT_VENUE_ID } from "@/lib/types";
-import { normalizeTime, type ServiceShift } from "@/lib/time";
+import { normalizeTime, timesConflict, type ServiceShift } from "@/lib/time";
 import { TurnGapError, turnGapMessage } from "@/lib/turn-gap";
 
 type VenueRow = {
@@ -709,8 +709,8 @@ export async function createReservation(
 
   const rows = await sql<{ id: string }>(
     `insert into reservations
-      (reservation_date, reservation_time, guest_name, phone, email, pax, notes, booked_by, preferred_table_id, status, venue_id, source, confirm_token, guest_confirmed_at)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'confirmed', $10, $11, $12, $13)
+      (reservation_date, reservation_time, guest_name, phone, email, pax, notes, booked_by, preferred_table_id, venue_id, source, confirm_token, guest_confirmed_at, status)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
      returning id`,
     [
       input.reservation_date,
@@ -726,6 +726,7 @@ export async function createReservation(
       input.source === "online" ? "online" : "staff",
       input.confirm_token || null,
       null,
+      input.status === "arrived" ? "arrived" : "confirmed",
     ],
   );
 
@@ -862,6 +863,101 @@ export async function updateReservation(
 
   const list = await getReservationsForDate(nextDate, current.venue_id);
   return list.find((r) => r.id === id) ?? null;
+}
+
+function replaceTableId(tableIds: string[], fromId: string, toId: string) {
+  const next = tableIds.map((id) => (id === fromId ? toId : id));
+  return [...new Set(next)];
+}
+
+/** Swap one table of each reservation. Both bookings change tables. */
+export async function swapReservationTables(input: {
+  venueId: string;
+  reservationId: string;
+  fromTableId: string;
+  toTableId: string;
+}): Promise<{ moved: Reservation; swapped: Reservation }> {
+  if (input.fromTableId === input.toTableId) {
+    throw new Error("Elige otra mesa para intercambiar");
+  }
+  if (!(await tablesBelongToVenue([input.fromTableId, input.toTableId], input.venueId))) {
+    throw new Error("Esas mesas no son de este bar");
+  }
+
+  const sourceRows = await sql<ReservationRow>(
+    "select * from reservations where id = $1 and venue_id = $2",
+    [input.reservationId, input.venueId],
+  );
+  if (sourceRows.length === 0) throw new Error("Reserva no encontrada");
+  const sourceDate = mapDate(sourceRows[0].reservation_date);
+  const dayList = await getReservationsForDate(sourceDate, input.venueId);
+  const source = dayList.find((item) => item.id === input.reservationId);
+  if (!source) throw new Error("Reserva no encontrada");
+  if (!source.table_ids.includes(input.fromTableId)) {
+    throw new Error("Esa reserva ya no está en esa mesa");
+  }
+
+  const other = dayList.find(
+    (item) =>
+      item.id !== source.id &&
+      item.table_ids.includes(input.toTableId) &&
+      item.status !== "cancelled" &&
+      item.status !== "completed" &&
+      item.status !== "no_show" &&
+      timesConflict(item.reservation_time, source.reservation_time),
+  );
+  if (!other) {
+    throw new Error("Esa mesa no tiene otra reserva para intercambiar");
+  }
+
+  const nextSourceTables = replaceTableId(
+    source.table_ids,
+    input.fromTableId,
+    input.toTableId,
+  );
+  const nextOtherTables = replaceTableId(
+    other.table_ids,
+    input.toTableId,
+    input.fromTableId,
+  );
+  const ignoreIds = [source.id, other.id];
+  const sourceGap = turnGapMessage({
+    reservations: dayList,
+    date: sourceDate,
+    time: source.reservation_time,
+    tableIds: nextSourceTables,
+    ignoreIds,
+  });
+  if (sourceGap) throw new TurnGapError(sourceGap);
+  const otherGap = turnGapMessage({
+    reservations: dayList,
+    date: sourceDate,
+    time: other.reservation_time,
+    tableIds: nextOtherTables,
+    ignoreIds,
+  });
+  if (otherGap) throw new TurnGapError(otherGap);
+
+  await setReservationTables(source.id, nextSourceTables);
+  await setReservationTables(other.id, nextOtherTables);
+  if (source.preferred_table_id === input.fromTableId) {
+    await sql("update reservations set preferred_table_id = $2 where id = $1", [
+      source.id,
+      input.toTableId,
+    ]);
+  }
+  if (other.preferred_table_id === input.toTableId) {
+    await sql("update reservations set preferred_table_id = $2 where id = $1", [
+      other.id,
+      input.fromTableId,
+    ]);
+  }
+
+  const updated = await getReservationsForDate(sourceDate, input.venueId);
+  const moved = updated.find((item) => item.id === source.id);
+  const swapped = updated.find((item) => item.id === other.id);
+  if (!moved || !swapped) throw new Error("No se pudo intercambiar las mesas");
+  return { moved, swapped };
 }
 
 export async function deleteReservation(id: string): Promise<boolean> {

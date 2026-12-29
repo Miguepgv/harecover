@@ -137,6 +137,7 @@ export interface CreateReservationInput {
   table_ids?: string[];
   auto_assign?: boolean;
   venue_id?: string;
+  status?: ReservationStatus;
 }
 
 /** Default bar id used in migrations/seed */

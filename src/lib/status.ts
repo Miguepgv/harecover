@@ -1,5 +1,10 @@
 import type { ReservationStatus } from "@/lib/types";
 
+export function guestDisplayName(name: string | null | undefined) {
+  const clean = name?.trim() ?? "";
+  return clean || "Sin nombre";
+}
+
 export const STATUS_LABEL: Record<ReservationStatus, string> = {
   confirmed: "Pendiente",
   arrived: "Sentada",

@@ -17,12 +17,15 @@ export function turnGapMessage(input: {
   time: string;
   tableIds: string[];
   ignoreId?: string;
+  ignoreIds?: string[];
 }): string | null {
   const wanted = new Set(input.tableIds);
   if (wanted.size === 0) return null;
   const date = input.date.slice(0, 10);
+  const ignored = new Set(input.ignoreIds ?? []);
+  if (input.ignoreId) ignored.add(input.ignoreId);
   for (const reservation of input.reservations) {
-    if (input.ignoreId && reservation.id === input.ignoreId) continue;
+    if (ignored.has(reservation.id)) continue;
     if (reservation.reservation_date.slice(0, 10) !== date) continue;
     if (FREE.has(reservation.status)) continue;
     if (!timesConflict(reservation.reservation_time, input.time)) continue;

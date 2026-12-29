@@ -67,3 +67,19 @@ export function formatTimeDisplay(value: string): string {
 export function isQuarterHour(value: string): boolean {
   return timeToMinutes(value) % 15 === 0;
 }
+
+/** Current Madrid time, rounded to the nearest bookable quarter hour. */
+export function currentQuarterHour(now = new Date()): string {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/Madrid",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(now);
+  const hour = Number(parts.find((part) => part.type === "hour")?.value ?? "0");
+  const minute = Number(parts.find((part) => part.type === "minute")?.value ?? "0");
+  const rounded = Math.min(Math.round((hour * 60 + minute) / 15) * 15, 23 * 60 + 45);
+  const nextHour = Math.floor(rounded / 60);
+  const nextMinute = rounded % 60;
+  return `${String(nextHour).padStart(2, "0")}:${String(nextMinute).padStart(2, "0")}`;
+}

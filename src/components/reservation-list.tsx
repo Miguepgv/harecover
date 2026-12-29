@@ -18,7 +18,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { STATUS_LABEL, statusTone } from "@/lib/status";
+import { guestDisplayName, STATUS_LABEL, statusTone } from "@/lib/status";
 import type { Reservation, ReservationStatus } from "@/lib/types";
 import { formatTimeDisplay, shiftForTime, shiftLabel, type ServiceShift } from "@/lib/time";
 import { cn } from "@/lib/utils";
@@ -400,7 +400,7 @@ export function ReservationList({
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <h3 className={cn("text-base font-semibold", tone.text)}>
-                        {reservation.guest_name}
+                        {guestDisplayName(reservation.guest_name)}
                       </h3>
                       <span
                         className={cn(

@@ -43,8 +43,8 @@ import type {
   TableShape,
   TableSizePreset,
 } from "@/lib/types";
-import { STATUS_LABEL, statusTone } from "@/lib/status";
-import { formatTimeDisplay, shiftForTime, type ServiceShift } from "@/lib/time";
+import { guestDisplayName, STATUS_LABEL, statusTone } from "@/lib/status";
+import { formatTimeDisplay, shiftForTime, timesConflict, type ServiceShift } from "@/lib/time";
 import { turnGapMessage } from "@/lib/turn-gap";
 import { dimensionsForPreset, withPresetDimensions } from "@/lib/table-presets";
 import { cn } from "@/lib/utils";
@@ -244,6 +244,9 @@ export function FloorPlan({
   const [actionBusy, setActionBusy] = useState(false);
   const [moving, setMoving] = useState<Reservation | null>(null);
   const [moveTableIds, setMoveTableIds] = useState<string[]>([]);
+  const [moveFromTableId, setMoveFromTableId] = useState<string | null>(null);
+  const [walkInOpen, setWalkInOpen] = useState(false);
+  const [walkInPax, setWalkInPax] = useState("4");
 
   function gapOn(tableId: string) {
     if (!bookingTime || !date) return null;
@@ -1458,8 +1461,24 @@ export function FloorPlan({
     setLayoutMode(false);
     setMoving(reservation);
     setMoveTableIds([]);
+    setMoveFromTableId(actionTableId);
     setMoveError(null);
     setActionTableId(null);
+  }
+
+  function conflictOnTable(tableId: string, reservation: Reservation) {
+    return (
+      reservations.find(
+        (item) =>
+          item.id !== reservation.id &&
+          item.table_ids.includes(tableId) &&
+          item.status !== "cancelled" &&
+          item.status !== "completed" &&
+          item.status !== "no_show" &&
+          item.reservation_date.slice(0, 10) === reservation.reservation_date.slice(0, 10) &&
+          timesConflict(item.reservation_time, reservation.reservation_time),
+      ) ?? null
+    );
   }
 
   function toggleMoveTable(tableId: string) {
@@ -1517,6 +1536,7 @@ export function FloorPlan({
       }
       setMoving(null);
       setMoveTableIds([]);
+      setMoveFromTableId(null);
       await onRefresh();
     } catch (error) {
       setMoveError(
@@ -1526,6 +1546,82 @@ export function FloorPlan({
       setActionBusy(false);
     }
   }
+
+  async function saveSwap() {
+    if (!moving || !moveFromTableId || moveTableIds.length !== 1) return;
+    setActionBusy(true);
+    setMoveError(null);
+    try {
+      const res = await fetch("/api/reservations/swap", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          reservation_id: moving.id,
+          from_table_id: moveFromTableId,
+          to_table_id: moveTableIds[0],
+        }),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(data.error || "No se pudo intercambiar las mesas");
+      }
+      setMoving(null);
+      setMoveTableIds([]);
+      setMoveFromTableId(null);
+      await onRefresh();
+    } catch (error) {
+      setMoveError(
+        error instanceof Error ? error.message : "No se pudo intercambiar las mesas",
+      );
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  async function saveWalkIn(tableId: string) {
+    if (!date) return;
+    const pax = Number(walkInPax);
+    if (!Number.isInteger(pax) || pax < 1) {
+      setTableError("Di cuántos comensales son");
+      return;
+    }
+    setActionBusy(true);
+    setTableError(null);
+    try {
+      const res = await fetch("/api/reservations", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          walk_in: true,
+          reservation_date: date,
+          pax,
+          table_ids: [tableId],
+          preferred_table_id: tableId,
+        }),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          message?: string;
+        };
+        throw new Error(data.error || data.message || "No se pudo sentar el walk-in");
+      }
+      setWalkInOpen(false);
+      setWalkInPax("4");
+      setActionTableId(null);
+      await onRefresh();
+    } catch (error) {
+      setTableError(
+        error instanceof Error ? error.message : "No se pudo sentar el walk-in",
+      );
+    } finally {
+      setActionBusy(false);
+    }
+  }
+
+  const moveTargetId = moveTableIds.length === 1 ? moveTableIds[0] : null;
+  const moveConflict =
+    moving && moveTargetId ? conflictOnTable(moveTargetId, moving) : null;
 
   return (
     <div className="flex h-full min-h-0 w-full min-w-0 flex-col gap-3">
@@ -1920,7 +2016,7 @@ export function FloorPlan({
                 onClick={() => onModifyReservation?.(reservation)}
                 className="rounded-full border border-orange-800 bg-white px-2.5 py-1 text-left text-sm font-medium text-orange-950"
               >
-                {reservation.guest_name} · {formatTimeDisplay(reservation.reservation_time)} ·{" "}
+                {guestDisplayName(reservation.guest_name)} · {formatTimeDisplay(reservation.reservation_time)} ·{" "}
                 {reservation.pax} pax
               </button>
             ))}
@@ -2146,7 +2242,9 @@ export function FloorPlan({
                             )}
                           >
                             <span className="min-w-0 truncate">
-                              {booking.guest_name.split(" ")[0]}
+                              {booking.guest_name.trim()
+                                ? booking.guest_name.split(" ")[0]
+                                : booking.pax}
                             </span>
                             <span className="shrink-0 tabular-nums">{booking.pax}</span>
                           </span>
@@ -2170,7 +2268,9 @@ export function FloorPlan({
                       )}
                       {reservation && (
                         <span className="mt-0.5 max-w-[90%] truncate text-[10px] font-medium">
-                          {reservation.guest_name.split(" ")[0]} · {reservation.pax}
+                          {reservation.guest_name.trim()
+                            ? `${reservation.guest_name.split(" ")[0]} · ${reservation.pax}`
+                            : `${reservation.pax} pax`}
                         </span>
                       )}
                       {reservation?.status === "arrived" && (
@@ -2193,18 +2293,21 @@ export function FloorPlan({
             {moving ? (
               <div className="space-y-2">
                 <p className="text-sm font-medium text-[var(--ink)]">
-                  {moving.guest_name} está en la mesa{" "}
+                  {guestDisplayName(moving.guest_name)} está en la mesa{" "}
                   {moving.table_labels.join("+") || "sin asignar"}. Pulsa la mesa
-                  nueva. Puedes marcar varias.
+                  nueva. Si está libre, puedes pasarlos. Si está cogida, puedes
+                  intercambiar las dos.
                 </p>
                 <p className="text-sm text-muted-foreground">
                   {moveTableIds.length === 0
                     ? "Todavía no has marcado la mesa nueva."
-                    : `Nueva mesa: ${localTables
-                        .filter((table) => moveTableIds.includes(table.id))
-                        .map((table) => table.label)
-                        .sort((a, b) => a.localeCompare(b, "es", { numeric: true }))
-                        .join("+")}`}
+                    : moveConflict
+                      ? `La mesa ${localTables.find((table) => table.id === moveTargetId)?.label} está cogida por ${guestDisplayName(moveConflict.guest_name)}.`
+                      : `Nueva mesa: ${localTables
+                          .filter((table) => moveTableIds.includes(table.id))
+                          .map((table) => table.label)
+                          .sort((a, b) => a.localeCompare(b, "es", { numeric: true }))
+                          .join("+")}. Está libre.`}
                 </p>
                 {moveError && (
                   <p className="text-sm text-destructive" role="alert">
@@ -2212,14 +2315,25 @@ export function FloorPlan({
                   </p>
                 )}
                 <div className="flex flex-wrap gap-2">
-                  <Button
-                    type="button"
-                    size="sm"
-                    disabled={actionBusy || moveTableIds.length === 0}
-                    onClick={() => void saveMove()}
-                  >
-                    {actionBusy ? "Guardando..." : "Sentar aquí"}
-                  </Button>
+                  {moveConflict ? (
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={actionBusy || moveTableIds.length !== 1 || !moveFromTableId}
+                      onClick={() => void saveSwap()}
+                    >
+                      {actionBusy ? "Guardando..." : "Intercambiar"}
+                    </Button>
+                  ) : (
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={actionBusy || moveTableIds.length === 0}
+                      onClick={() => void saveMove()}
+                    >
+                      {actionBusy ? "Guardando..." : "Sentar aquí"}
+                    </Button>
+                  )}
                   <Button
                     type="button"
                     size="sm"
@@ -2228,6 +2342,7 @@ export function FloorPlan({
                     onClick={() => {
                       setMoving(null);
                       setMoveTableIds([]);
+                      setMoveFromTableId(null);
                       setMoveError(null);
                     }}
                   >
@@ -2245,7 +2360,12 @@ export function FloorPlan({
                     <button
                       type="button"
                       className="text-xs text-muted-foreground underline"
-                      onClick={() => setActionTableId(null)}
+                      onClick={() => {
+                        setActionTableId(null);
+                        setWalkInOpen(false);
+                        setWalkInPax("4");
+                        setTableError(null);
+                      }}
                     >
                       Cerrar
                     </button>
@@ -2277,6 +2397,46 @@ export function FloorPlan({
                           >
                             Nueva reserva
                           </Button>
+                        )}
+                        {!walkInOpen ? (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            disabled={actionBusy}
+                            onClick={() => {
+                              setWalkInOpen(true);
+                              setWalkInPax("4");
+                              setTableError(null);
+                            }}
+                          >
+                            Walk-in
+                          </Button>
+                        ) : (
+                          <div className="grid gap-2 rounded-xl border border-[var(--line)] p-2">
+                            <Label htmlFor="walk-in-pax">Comensales</Label>
+                            <Input
+                              id="walk-in-pax"
+                              type="number"
+                              min={1}
+                              max={30}
+                              value={walkInPax}
+                              onChange={(event) => setWalkInPax(event.target.value)}
+                            />
+                            {tableError && (
+                              <p className="text-sm text-destructive" role="alert">
+                                {tableError}
+                              </p>
+                            )}
+                            <Button
+                              type="button"
+                              size="sm"
+                              disabled={actionBusy}
+                              onClick={() => void saveWalkIn(actionTableId)}
+                            >
+                              {actionBusy ? "Sentando..." : "Sentar"}
+                            </Button>
+                          </div>
                         )}
                       </div>
                     )}
@@ -2318,7 +2478,7 @@ export function FloorPlan({
                       <p className="mb-2 flex flex-wrap items-center gap-2 text-sm font-medium text-[var(--ink)]">
                         <span>
                           Mesa {reservation.table_labels.join("+") || "sin asignar"} ·{" "}
-                          {reservation.guest_name} ·{" "}
+                          {guestDisplayName(reservation.guest_name)} ·{" "}
                           {formatTimeDisplay(reservation.reservation_time)} · {reservation.pax}
                         </span>
                         <span
@@ -2723,7 +2883,7 @@ export function FloorPlan({
                     ? `mesa ${reservation.table_labels.join("+")}`
                     : "sin mesa";
                 const line = [
-                  reservation.guest_name,
+                  guestDisplayName(reservation.guest_name),
                   table,
                   reservation.notes?.trim(),
                 ]

@@ -9,7 +9,7 @@ import {
 import { appOrigin, sendBookingEmail, sendSameDayConfirmEmail } from "@/lib/online-data";
 import { madridToday } from "@/lib/online";
 import { suggestCombinations } from "@/lib/suggestions";
-import { isQuarterHour, todayISODate } from "@/lib/time";
+import { currentQuarterHour, isQuarterHour, todayISODate } from "@/lib/time";
 import { TurnGapError } from "@/lib/turn-gap";
 
 export const runtime = "nodejs";
@@ -64,10 +64,17 @@ export async function POST(request: Request) {
     if (identity instanceof Response) return identity;
 
     const body = await request.json();
-    if (!body.guest_name || !body.reservation_date || !body.reservation_time) {
+    const walkIn = body.walk_in === true;
+    if (walkIn) {
+      body.guest_name = "";
+      body.booked_by = "Walk-in";
+      body.reservation_date = body.reservation_date || todayISODate();
+      body.reservation_time = body.reservation_time || currentQuarterHour();
+    }
+    if (!walkIn && (!body.guest_name || !body.reservation_date || !body.reservation_time)) {
       return privateJson({ error: "Faltan datos" }, { status: 400 });
     }
-    if (!String(body.booked_by ?? "").trim()) {
+    if (!walkIn && !String(body.booked_by ?? "").trim()) {
       return privateJson(
         { error: "Falta quién apunta la reserva" },
         { status: 400 },
@@ -75,6 +82,9 @@ export async function POST(request: Request) {
     }
     if (!body.pax || Number(body.pax) < 1) {
       return privateJson({ error: "Pax inválido" }, { status: 400 });
+    }
+    if (walkIn && (!Array.isArray(body.table_ids) || body.table_ids.length === 0)) {
+      return privateJson({ error: "Falta la mesa del walk-in" }, { status: 400 });
     }
     if (!isQuarterHour(String(body.reservation_time))) {
       return privateJson(
@@ -116,7 +126,11 @@ export async function POST(request: Request) {
       table_ids: body.table_ids,
       auto_assign: body.auto_assign === true,
       venue_id: identity.venueId,
+      status: walkIn ? "arrived" : undefined,
     });
+    if (walkIn) {
+      return privateJson(reservation, { status: 201 });
+    }
     const venue = await getVenue(identity.venueId);
     const mail = await sendBookingEmail({
       venueId: identity.venueId,
